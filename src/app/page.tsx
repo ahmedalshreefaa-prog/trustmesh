@@ -34,6 +34,17 @@ interface FlaggedRegistryItem {
   lastUpdated: string;
 }
 
+interface ApiReportRecord {
+  reportId: string;
+  targetType: "wallet" | "url";
+  suspectWalletOrUrl: string;
+  incidentDate: string;
+  txHash?: string;
+  summary: string;
+  reporterUsername: string;
+  createdAt: string;
+}
+
 const INITIAL_FLAGGED_ITEMS: FlaggedRegistryItem[] = [
   {
     id: "FLG-101",
@@ -221,6 +232,60 @@ export default function HomePage() {
     } catch {
       // تجاهل أخطاء التخزين المحلي
     }
+
+    // تحميل البلاغات المسجلة من السيرفر عند بدء الجلسة
+    void fetch("/api/reports", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { reports?: ApiReportRecord[] } | null) => {
+        if (!data?.reports || data.reports.length === 0) return;
+
+        setReports(
+          data.reports.map((r) => ({
+            reportId: r.reportId,
+            reporterUsername: r.reporterUsername || "guest_preview",
+            reporterUid: "server-synced",
+            incidentDate: r.incidentDate,
+            suspectWalletOrUrl: r.suspectWalletOrUrl,
+            txHash: r.txHash,
+            summary: r.summary,
+            createdAt: r.createdAt,
+          }))
+        );
+
+        setFlaggedRegistry((prev) => {
+          const next = [...prev];
+          for (const rec of data.reports ?? []) {
+            const idx = next.findIndex(
+              (item) => item.target.toLowerCase() === rec.suspectWalletOrUrl.toLowerCase()
+            );
+            if (idx >= 0) {
+              next[idx] = {
+                ...next[idx],
+                reportersCount: next[idx].reportersCount + 1,
+                safetyScore: Math.max(2, next[idx].safetyScore - 4),
+                riskLevel: "malicious",
+                lastUpdated: rec.incidentDate,
+              };
+            } else {
+              next.unshift({
+                id: `FLG-${rec.reportId}`,
+                target: rec.suspectWalletOrUrl,
+                targetType: rec.targetType,
+                reportersCount: 1,
+                safetyScore: 22,
+                riskLevel: "malicious",
+                reasonAr: rec.summary,
+                reasonEn: rec.summary,
+                lastUpdated: rec.incidentDate,
+              });
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // تجاهل في حال عدم توفر اتصال بالخلفية
+      });
   }, []);
 
   function toggleTheme() {
