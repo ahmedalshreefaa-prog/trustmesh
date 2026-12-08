@@ -27,6 +27,7 @@ interface FlaggedRegistryItem {
   target: string;
   targetType: "wallet" | "url";
   reportersCount: number;
+  reporterKeys: string[];
   safetyScore: number;
   riskLevel: RiskLevel;
   reasonAr: string;
@@ -42,6 +43,7 @@ interface ApiReportRecord {
   txHash?: string;
   summary: string;
   reporterUsername: string;
+  reporterKey?: string;
   createdAt: string;
 }
 
@@ -51,6 +53,7 @@ const INITIAL_FLAGGED_ITEMS: FlaggedRegistryItem[] = [
     target: "GCK7...49PQ",
     targetType: "wallet",
     reportersCount: 4,
+    reporterKeys: ["seed-1", "seed-2", "seed-3", "seed-4"],
     safetyScore: 14,
     riskLevel: "malicious",
     reasonAr: "بلاغات متعددة عن إرسال تحويلات صغيرة مع روابط Memo احتيالية.",
@@ -62,6 +65,7 @@ const INITIAL_FLAGGED_ITEMS: FlaggedRegistryItem[] = [
     target: "https://pi-claim-bonus.example",
     targetType: "url",
     reportersCount: 7,
+    reporterKeys: ["u1", "u2", "u3", "u4", "u5", "u6", "u7"],
     safetyScore: 6,
     riskLevel: "malicious",
     reasonAr: "نطاق يستخدم عبارات مطالبة مكافآت وهمية لاستدراج المستخدمين.",
@@ -223,6 +227,12 @@ export default function HomePage() {
   const [contactMessage, setContactMessage] = useState("");
   const [contactSentMsg, setContactSentMsg] = useState<string | null>(null);
 
+  function getActiveReporterKey(): string {
+    if (user?.uid) return `uid:${user.uid}`;
+    if (user?.username) return `user:${user.username.trim().toLowerCase()}`;
+    return "guest:current_session";
+  }
+
   useEffect(() => {
     try {
       const savedTheme = window.localStorage.getItem("trustmesh_theme") as ThemeMode | null;
@@ -233,7 +243,6 @@ export default function HomePage() {
       // تجاهل أخطاء التخزين المحلي
     }
 
-    // تحميل البلاغات المسجلة من السيرفر عند بدء الجلسة
     void fetch("/api/reports", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { reports?: ApiReportRecord[] } | null) => {
@@ -243,7 +252,7 @@ export default function HomePage() {
           data.reports.map((r) => ({
             reportId: r.reportId,
             reporterUsername: r.reporterUsername || "guest_preview",
-            reporterUid: "server-synced",
+            reporterUid: r.reporterKey || "server-synced",
             incidentDate: r.incidentDate,
             suspectWalletOrUrl: r.suspectWalletOrUrl,
             txHash: r.txHash,
@@ -255,14 +264,24 @@ export default function HomePage() {
         setFlaggedRegistry((prev) => {
           const next = [...prev];
           for (const rec of data.reports ?? []) {
+            const rKey = rec.reporterKey || `user:${(rec.reporterUsername || "guest_preview").toLowerCase()}`;
             const idx = next.findIndex(
               (item) => item.target.toLowerCase() === rec.suspectWalletOrUrl.toLowerCase()
             );
             if (idx >= 0) {
+              const keysSet = new Set(next[idx].reporterKeys);
+              const addedNew = !keysSet.has(rKey);
+              keysSet.add(rKey);
+              const nextCount = addedNew ? next[idx].reportersCount + 1 : next[idx].reportersCount;
+              const nextSafety = addedNew
+                ? Math.max(2, next[idx].safetyScore - 4)
+                : next[idx].safetyScore;
+
               next[idx] = {
                 ...next[idx],
-                reportersCount: next[idx].reportersCount + 1,
-                safetyScore: Math.max(2, next[idx].safetyScore - 4),
+                reportersCount: nextCount,
+                reporterKeys: Array.from(keysSet),
+                safetyScore: nextSafety,
                 riskLevel: "malicious",
                 lastUpdated: rec.incidentDate,
               };
@@ -272,6 +291,7 @@ export default function HomePage() {
                 target: rec.suspectWalletOrUrl,
                 targetType: rec.targetType,
                 reportersCount: 1,
+                reporterKeys: [rKey],
                 safetyScore: 22,
                 riskLevel: "malicious",
                 reasonAr: rec.summary,
@@ -284,7 +304,7 @@ export default function HomePage() {
         });
       })
       .catch(() => {
-        // تجاهل في حال عدم توفر اتصال بالخلفية
+        // تجاهل
       });
   }, []);
 
@@ -409,13 +429,19 @@ export default function HomePage() {
         return;
       }
     } catch {
-      // fallback ذكي محلي
+      // fallback محلي
     }
 
     const evaluated = evaluateCombinedTransaction({
       walletOrUrl: rawTarget,
       memoText: rawMemo,
-      registry: flaggedRegistry,
+      registry: flaggedRegistry.map((item) => ({
+        target: item.target,
+        reportersCount: item.reportersCount,
+        safetyScore: item.safetyScore,
+        reasonAr: item.reasonAr,
+        reasonEn: item.reasonEn,
+      })),
       isAr,
     });
 
@@ -465,7 +491,15 @@ export default function HomePage() {
     }
 
     const cleanTarget = suspectTarget.trim();
+    const reporterKey = getActiveReporterKey();
     const reportId = `TM-${Date.now().toString().slice(-6)}`;
+
+    const existingItem = flaggedRegistry.find(
+      (item) => item.target.toLowerCase() === cleanTarget.toLowerCase()
+    );
+    const isAlreadyReportedBySameUser = existingItem
+      ? existingItem.reporterKeys.includes(reporterKey)
+      : false;
 
     const created: TheftEvidenceReport = {
       reportId,
@@ -484,12 +518,21 @@ export default function HomePage() {
       );
       if (idx >= 0) {
         const updated = [...prev];
-        const nextCount = updated[idx].reportersCount + 1;
-        const nextSafety = Math.max(2, updated[idx].safetyScore - 4);
+        const keysSet = new Set(updated[idx].reporterKeys);
+        const isFirstTimeForThisUser = !keysSet.has(reporterKey);
+        keysSet.add(reporterKey);
+
         updated[idx] = {
           ...updated[idx],
-          reportersCount: nextCount,
-          safetyScore: nextSafety,
+          reportersCount: isFirstTimeForThisUser
+            ? updated[idx].reportersCount + 1
+            : updated[idx].reportersCount,
+          reporterKeys: Array.from(keysSet),
+          safetyScore: isFirstTimeForThisUser
+            ? Math.max(2, updated[idx].safetyScore - 4)
+            : updated[idx].safetyScore,
+          reasonAr: isFirstTimeForThisUser ? updated[idx].reasonAr : summary.trim(),
+          reasonEn: isFirstTimeForThisUser ? updated[idx].reasonEn : summary.trim(),
           riskLevel: "malicious",
           lastUpdated: new Date().toISOString().slice(0, 10),
         };
@@ -501,6 +544,7 @@ export default function HomePage() {
         target: cleanTarget,
         targetType: suspectType,
         reportersCount: 1,
+        reporterKeys: [reporterKey],
         safetyScore: 22,
         riskLevel: "malicious",
         reasonAr: summary.trim(),
@@ -533,9 +577,13 @@ export default function HomePage() {
     setEvidenceFileName(null);
     setEvidencePreviewUrl(null);
     setReportMsg(
-      isAr
-        ? `تم تسجيل البلاغ ${reportId} وإضافته فوراً إلى سجل المحافظ المبلغ عنها.`
-        : `Report ${reportId} recorded and added to the flagged registry immediately.`
+      isAlreadyReportedBySameUser
+        ? isAr
+          ? `تم تحديث بلاغك (${reportId}) لنفس الهدف دون احتسابك مبلّغاً مكرراً.`
+          : `Your report (${reportId}) was updated for this target without duplicating your reporter count.`
+        : isAr
+          ? `تم تسجيل البلاغ ${reportId} وإضافته فوراً إلى سجل المحافظ المبلغ عنها.`
+          : `Report ${reportId} recorded and added to the flagged registry immediately.`
     );
   }
 
@@ -1403,13 +1451,13 @@ export default function HomePage() {
             <div style={{ display: "grid", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
                 {isAr
-                  ? "سجل المحافظ والروابط المبلغ عنها (أرقام حية)"
-                  : "Flagged Wallets & Links Registry (Live Counts)"}
+                  ? "سجل المحافظ والروابط المبلغ عنها (مبلّغون فريدون)"
+                  : "Flagged Wallets & Links Registry (Unique Reporters)"}
               </h2>
               <p style={{ margin: 0, fontSize: "13px", color: palette.muted }}>
                 {isAr
-                  ? "كل عنصر يوضح عدد الرواد المبلّغين ودرجة الأمان الحالية، ويتحدث فوراً عند تسجيل بلاغ جديد."
-                  : "Shows exact reporter count and safety score per item, updating immediately when a new report is added."}
+                  ? "كل عنصر يوضح عدد الرواد الفريدين المبلّغين ودرجة الأمان الحالية، ولا يتكرر عدّ نفس الشخص إذا أرسل أكثر من بلاغ."
+                  : "Shows unique reporter count and safety score per item; duplicate reports from the same user do not inflate the count."}
               </p>
 
               <div
