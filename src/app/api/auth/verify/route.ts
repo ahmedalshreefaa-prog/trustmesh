@@ -1,57 +1,60 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 
-interface PiMeApiResponse {
-  uid?: string;
-  username?: string;
-}
-
-export async function POST(req: NextRequest) {
+export async function POST(req: Request) {
   try {
-    const body = (await req.json()) as { accessToken?: string };
-    const accessToken = body.accessToken?.trim();
+    const body = (await req.json()) as {
+      accessToken?: string;
+    };
 
-    if (!accessToken) {
+    const token = (body.accessToken ?? "").trim();
+    if (!token) {
       return NextResponse.json(
-        { authenticated: false, error: "رمز الوصول (accessToken) مطلوب." },
+        { authenticated: false, error: "Missing Pi accessToken" },
         { status: 400 }
       );
     }
 
-    const piResponse = await fetch("https://api.minepi.com/v2/me", {
+    // استدعاء واجهة Pi Platform الرسمية للتحقق من صلاحية accessToken
+    const piRes = await fetch("https://api.minepi.com/v2/me", {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
       },
       cache: "no-store",
     });
 
-    if (!piResponse.ok) {
+    if (!piRes.ok) {
       return NextResponse.json(
-        { authenticated: false, error: "فشل التحقق من هوية Pi على السيرفر." },
+        { authenticated: false, error: "Invalid or expired Pi accessToken" },
         { status: 401 }
       );
     }
 
-    const data = (await piResponse.json()) as PiMeApiResponse;
+    const piUser = (await piRes.json()) as {
+      uid?: string;
+      username?: string;
+    };
 
-    if (!data.uid || !data.username) {
+    if (!piUser.uid || !piUser.username) {
       return NextResponse.json(
-        { authenticated: false, error: "بيانات المستخدم غير مكتملة من Pi API." },
-        { status: 502 }
+        { authenticated: false, error: "Incomplete Pi profile response" },
+        { status: 401 }
       );
     }
 
-    return NextResponse.json({
-      authenticated: true,
-      user: {
-        uid: data.uid,
-        username: data.username,
+    return NextResponse.json(
+      {
+        authenticated: true,
+        user: {
+          uid: piUser.uid,
+          username: piUser.username,
+        },
       },
-    });
+      { status: 200 }
+    );
   } catch {
     return NextResponse.json(
-      { authenticated: false, error: "حدث خطأ أثناء التحقق من الجلسة." },
+      { authenticated: false, error: "Auth verification request failed" },
       { status: 500 }
     );
   }
