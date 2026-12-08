@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { PiAuthGate } from "@/components/PiAuthGate";
+import { evaluateCombinedTransaction } from "@/lib/threat-engine";
 import type {
   MemoAlertItem,
   PiAuthenticatedUser,
@@ -26,7 +27,7 @@ interface FlaggedRegistryItem {
   target: string;
   targetType: "wallet" | "url";
   reportersCount: number;
-  safetyScore: number; // 0 (خطر جداً) إلى 100 (آمن جداً)
+  safetyScore: number;
   riskLevel: RiskLevel;
   reasonAr: string;
   reasonEn: string;
@@ -78,157 +79,6 @@ const SAMPLE_MEMOS: MemoAlertItem[] = [
     suspiciousReason: null,
   },
 ];
-
-function evaluateCombinedTransaction(params: {
-  walletOrUrl: string;
-  memoText: string;
-  registry: FlaggedRegistryItem[];
-  isAr: boolean;
-}): {
-  result: ThreatScanResult;
-  safetyScore: number;
-  reportersMatched: number;
-} {
-  const targetClean = params.walletOrUrl.trim();
-  const memoClean = params.memoText.trim();
-  const targetLower = targetClean.toLowerCase();
-  const memoLower = memoClean.toLowerCase();
-
-  let riskScore = 10; // تبدأ منخفضة للمعاملات الطبيعية
-  const reasons: string[] = [];
-  let reportersMatched = 0;
-
-  // 1. مطابقة سجل البلاغات
-  const matchedFlag = params.registry.find(
-    (item) =>
-      targetLower &&
-      (item.target.toLowerCase() === targetLower ||
-        targetLower.includes(item.target.toLowerCase()))
-  );
-
-  if (matchedFlag) {
-    reportersMatched = matchedFlag.reportersCount;
-    riskScore += 75;
-    reasons.push(
-      params.isAr
-        ? `الهدف مسجل في قائمة البلاغات (${matchedFlag.reportersCount} رائد أبلغوا عليه).`
-        : `Target matches reported registry (${matchedFlag.reportersCount} reporter(s)).`
-    );
-  }
-
-  // 2. فحص المحفظة أو الرابط
-  if (!targetClean && !memoClean) {
-    return {
-      result: {
-        target: params.isAr ? "مدخل فارغ" : "Empty input",
-        targetType: "url",
-        riskLevel: "unknown",
-        score: 0,
-        reasons: [
-          params.isAr
-            ? "أدخل عنوان محفظة أو رابطاً أو نص Memo للتحقق قبل المعاملة."
-            : "Enter a wallet address, URL, or Memo text to check before transacting.",
-        ],
-        cached: false,
-        checkedAt: new Date().toISOString(),
-      },
-      safetyScore: 50,
-      reportersMatched: 0,
-    };
-  }
-
-  if (
-    targetLower.includes("claim") ||
-    targetLower.includes("free-pi") ||
-    targetLower.includes("verify-wallet") ||
-    targetLower.includes("airdrop") ||
-    targetLower.includes("passphrase") ||
-    targetLower.includes("seed")
-  ) {
-    riskScore += 60;
-    reasons.push(
-      params.isAr
-        ? "الرابط أو العنوان يحتوي على كلمات شائعة في صفحات التصيد أو انتحال التحقق."
-        : "Target contains keywords commonly used in phishing or fake verification pages."
-    );
-  } else if (targetLower.startsWith("http://")) {
-    riskScore += 25;
-    reasons.push(
-      params.isAr
-        ? "الرابط يستخدم HTTP غير المشفر بدلاً من HTTPS."
-        : "Link uses unencrypted HTTP instead of HTTPS."
-    );
-  }
-
-  // 3. فحص الـ Memo بإنصاف (لا نُعاقب الجمل الطبيعية مثل دفع فاتورة)
-  const hasUrlInMemo = /https?:\/\/|www\.|\.[a-z]{2,}\//i.test(memoClean);
-  const hasScamLureInMemo =
-    memoLower.includes("passphrase") ||
-    memoLower.includes("seed phrase") ||
-    memoLower.includes("claim bonus") ||
-    memoLower.includes("free pi") ||
-    memoLower.includes("unlock wallet") ||
-    memoLower.includes("مطالبة مكافأة") ||
-    memoLower.includes("ادخل الباسفريز") ||
-    memoLower.includes("كلمات السر");
-
-  if (hasScamLureInMemo) {
-    riskScore += 65;
-    reasons.push(
-      params.isAr
-        ? "نص الـ Memo يحتوي على عبارة استدراج أو طلب بيانات/مكافآت مشبوهة."
-        : "Memo contains suspicious lure wording or sensitive credential/reward prompts."
-    );
-  } else if (hasUrlInMemo) {
-    riskScore += 45;
-    reasons.push(
-      params.isAr
-        ? "نص الـ Memo يحتوي على رابط خارجي — لا تضغط على روابط داخل الـ Memo من مصادر غير موثوقة."
-        : "Memo contains an external link — avoid clicking links inside transaction memos from unknown senders."
-    );
-  }
-
-  // إذا لم تظهر إشارات سلبية، نعتبرها طبيعية/آمنة مبدئياً
-  if (reasons.length === 0) {
-    reasons.push(
-      params.isAr
-        ? "لا توجد بلاغات مسجلة ولا روابط أو عبارات استدراج مشبوهة في الـ Memo."
-        : "No flagged reports, suspicious links, or phishing prompts found in the Memo."
-    );
-    if (targetClean && !targetClean.startsWith("G") && targetClean.length < 20 && !targetClean.startsWith("http")) {
-      riskScore += 20;
-      reasons.push(
-        params.isAr
-          ? "تنبيه: صيغة الإدخال قصيرة أو غير مكتملة — تأكد من صحة العنوان أو الرابط."
-          : "Note: Input looks short or incomplete — double-check the address or URL."
-      );
-    }
-  }
-
-  const finalRiskScore = Math.min(100, Math.max(0, riskScore));
-  const safetyScore = Math.max(0, 100 - finalRiskScore);
-
-  let riskLevel: RiskLevel = "safe";
-  if (finalRiskScore >= 65) {
-    riskLevel = "malicious";
-  } else if (finalRiskScore >= 30) {
-    riskLevel = "suspicious";
-  }
-
-  return {
-    result: {
-      target: targetClean || memoClean,
-      targetType: targetClean.startsWith("G") && targetClean.length >= 20 ? "wallet" : "url",
-      riskLevel,
-      score: finalRiskScore,
-      reasons,
-      cached: false,
-      checkedAt: new Date().toISOString(),
-    },
-    safetyScore,
-    reportersMatched,
-  };
-}
 
 function analyzeDomainSpoof(rawInput: string, isAr: boolean): {
   domain: string;
@@ -319,11 +169,11 @@ export default function HomePage() {
   const [lang, setLang] = useState<LangMode>("ar");
   const [section, setSection] = useState<NavSection>("scanner");
 
-  // سجل المحافظ والروابط المبلغ عنها (يتحدث فوراً مع إضافة البلاغات)
   const [flaggedRegistry, setFlaggedRegistry] =
     useState<FlaggedRegistryItem[]>(INITIAL_FLAGGED_ITEMS);
+  const [registryQuery, setRegistryQuery] = useState("");
+  const [registryFilter, setRegistryFilter] = useState<"all" | "wallet" | "url">("all");
 
-  // فحص المعاملة / المحفظة / الرابط / Memo
   const [targetInput, setTargetInput] = useState("");
   const [memoInput, setMemoInput] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -333,17 +183,14 @@ export default function HomePage() {
   const [scanHistory, setScanHistory] = useState<ThreatScanResult[]>([]);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
 
-  // حارس النطاقات والتصيد
   const [phishingInput, setPhishingInput] = useState("");
   const [phishingReport, setPhishingReport] = useState<ReturnType<
     typeof analyzeDomainSpoof
   > | null>(null);
 
-  // تنبيهات Memo
   const [memos] = useState<MemoAlertItem[]>(SAMPLE_MEMOS);
   const [onlySuspicious, setOnlySuspicious] = useState(true);
 
-  // بلاغات الأدلة
   const [suspectTarget, setSuspectTarget] = useState("");
   const [suspectType, setSuspectType] = useState<"wallet" | "url">("wallet");
   const [incidentDate, setIncidentDate] = useState("2026-12-08");
@@ -355,12 +202,10 @@ export default function HomePage() {
   const [reportMsg, setReportMsg] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // الإعدادات
   const [autoStrictWarning, setAutoStrictWarning] = useState(true);
   const [showPreviewBadges, setShowPreviewBadges] = useState(true);
   const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
 
-  // تواصل معنا
   const [contactName, setContactName] = useState("");
   const [contactEmail, setContactEmail] = useState("");
   const [contactTopic, setContactTopic] = useState("security-feedback");
@@ -468,15 +313,31 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           target: rawTarget.trim() || rawMemo.trim(),
-          targetType: "url",
           memo: rawMemo.trim(),
+          isAr,
         }),
       });
       if (res.ok) {
-        const data = (await res.json()) as ThreatScanResult;
+        const data = (await res.json()) as ThreatScanResult & {
+          safetyScore?: number;
+          reportersMatched?: number;
+        };
+        const matchedFromRegistry = flaggedRegistry.find(
+          (item) =>
+            rawTarget.trim() &&
+            (item.target.toLowerCase() === rawTarget.trim().toLowerCase() ||
+              rawTarget.trim().toLowerCase().includes(item.target.toLowerCase()))
+        );
+
         setScanResult(data);
-        setScanSafetyScore(Math.max(0, 100 - data.score));
-        setScanReportersCount(0);
+        setScanSafetyScore(
+          typeof data.safetyScore === "number"
+            ? data.safetyScore
+            : Math.max(0, 100 - data.score)
+        );
+        setScanReportersCount(
+          matchedFromRegistry ? matchedFromRegistry.reportersCount : data.reportersMatched ?? 0
+        );
         setScanHistory((prev) => [data, ...prev.slice(0, 4)]);
         setScanStatus(isAr ? "تم التحقق عبر /api/scan" : "Checked via /api/scan");
         setScanning(false);
@@ -552,7 +413,6 @@ export default function HomePage() {
       createdAt: new Date().toLocaleString(isAr ? "ar-EG" : "en-US"),
     };
 
-    // تحديث عدّاد البلاغات ودرجة الأمان فوراً في القائمة
     setFlaggedRegistry((prev) => {
       const idx = prev.findIndex(
         (item) => item.target.toLowerCase() === cleanTarget.toLowerCase()
@@ -583,6 +443,22 @@ export default function HomePage() {
         lastUpdated: new Date().toISOString().slice(0, 10),
       };
       return [newEntry, ...prev];
+    });
+
+    void fetch("/api/reports", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        targetType: suspectType,
+        suspectWalletOrUrl: cleanTarget,
+        incidentDate,
+        txHash: txHash.trim() || undefined,
+        summary: summary.trim(),
+        reporterUsername: user?.username || "guest_preview",
+        reporterUid: user?.uid || "preview-session",
+      }),
+    }).catch(() => {
+      // الإبقاء على التحديث الفوري في الواجهة
     });
 
     setReports((prev) => [created, ...prev]);
@@ -675,6 +551,17 @@ export default function HomePage() {
     ? memos.filter((m) => Boolean(m.suspiciousReason))
     : memos;
 
+  const filteredRegistry = flaggedRegistry.filter((item) => {
+    const matchesType = registryFilter === "all" || item.targetType === registryFilter;
+    const q = registryQuery.trim().toLowerCase();
+    const matchesQuery =
+      !q ||
+      item.target.toLowerCase().includes(q) ||
+      item.reasonAr.toLowerCase().includes(q) ||
+      item.reasonEn.toLowerCase().includes(q);
+    return matchesType && matchesQuery;
+  });
+
   const totalReportersInRegistry = flaggedRegistry.reduce(
     (sum, item) => sum + item.reportersCount,
     0
@@ -705,7 +592,6 @@ export default function HomePage() {
           minWidth: 0,
         }}
       >
-        {/* شريط التحكم العلوي */}
         <div
           style={{
             display: "flex",
@@ -775,7 +661,6 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* الهيرو البريميم */}
         <header
           style={{
             background: palette.heroGrad,
@@ -834,7 +719,6 @@ export default function HomePage() {
             </div>
           </div>
 
-          {/* بطاقات إحصاءات واضحة بالأرقام */}
           <div
             style={{
               display: "grid",
@@ -912,10 +796,8 @@ export default function HomePage() {
           </div>
         </header>
 
-        {/* بوابة مصادقة Pi */}
         <PiAuthGate user={user} onUserChange={setUser} lang={lang} theme={theme} />
 
-        {/* شريط التنقل الرئيسي */}
         <nav
           aria-label="Primary sections"
           style={{
@@ -954,7 +836,6 @@ export default function HomePage() {
           })}
         </nav>
 
-        {/* 1. فحص المعاملة / المحفظة / الرابط / Memo */}
         {section === "scanner" && (
           <section
             style={{
@@ -980,7 +861,6 @@ export default function HomePage() {
               </p>
             </div>
 
-            {/* أزرار تجربة سريعة */}
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
               <span style={{ fontSize: "12px", color: palette.muted }}>
                 {isAr ? "سيناريوهات سريعة:" : "Quick scenarios:"}
@@ -1133,7 +1013,6 @@ export default function HomePage() {
                   })()}
                 </div>
 
-                {/* أرقام واضحة: درجة الأمان + درجة الخطورة + عدد المبلّغين */}
                 <div
                   style={{
                     display: "grid",
@@ -1210,7 +1089,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 2. حارس النطاقات والتصيد */}
         {section === "phishing" && (
           <section
             style={{
@@ -1332,7 +1210,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 3. تنبيهات Memo */}
         {section === "memos" && (
           <section
             style={{
@@ -1446,7 +1323,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 4. البلاغات وسجل المحافظ بالأرقام + تسجيل بلاغ جديد */}
         {section === "reports" && (
           <section
             style={{
@@ -1459,7 +1335,6 @@ export default function HomePage() {
               minWidth: 0,
             }}
           >
-            {/* سجل المحافظ والروابط المبلغ عنها بالأرقام */}
             <div style={{ display: "grid", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
                 {isAr
@@ -1472,71 +1347,118 @@ export default function HomePage() {
                   : "Shows exact reporter count and safety score per item, updating immediately when a new report is added."}
               </p>
 
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+                  gap: "8px",
+                }}
+              >
+                <input
+                  type="text"
+                  value={registryQuery}
+                  onChange={(e) => setRegistryQuery(e.target.value)}
+                  placeholder={
+                    isAr
+                      ? "ابحث بمحفظة أو رابط أو سبب..."
+                      : "Search by wallet, URL, or reason..."
+                  }
+                  style={inputStyle}
+                />
+                <select
+                  value={registryFilter}
+                  onChange={(e) =>
+                    setRegistryFilter(e.target.value as "all" | "wallet" | "url")
+                  }
+                  style={inputStyle}
+                >
+                  <option value="all">{isAr ? "الكل (محافظ + روابط)" : "All (Wallets + URLs)"}</option>
+                  <option value="wallet">{isAr ? "المحافظ فقط" : "Wallets only"}</option>
+                  <option value="url">{isAr ? "الروابط فقط" : "URLs only"}</option>
+                </select>
+              </div>
+
               <div style={{ display: "grid", gap: "10px" }}>
-                {flaggedRegistry.map((item) => (
+                {filteredRegistry.length === 0 ? (
                   <div
-                    key={item.id}
                     style={{
                       backgroundColor: palette.cardSoft,
                       border: `1px solid ${palette.border}`,
                       borderRadius: "13px",
                       padding: "14px",
-                      display: "grid",
-                      gap: "8px",
-                      minWidth: 0,
+                      fontSize: "13px",
+                      color: palette.muted,
                     }}
                   >
+                    {isAr
+                      ? "لا توجد عناصر مطابقة لبحثك الحالي."
+                      : "No items match your current search or filter."}
+                  </div>
+                ) : (
+                  filteredRegistry.map((item) => (
                     <div
+                      key={item.id}
                       style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        flexWrap: "wrap",
+                        backgroundColor: palette.cardSoft,
+                        border: `1px solid ${palette.border}`,
+                        borderRadius: "13px",
+                        padding: "14px",
+                        display: "grid",
                         gap: "8px",
+                        minWidth: 0,
                       }}
                     >
-                      <strong style={{ fontSize: "14px", overflowWrap: "anywhere" }}>
-                        {item.target}
-                      </strong>
-                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "12px", fontWeight: 700 }}>
-                        <span
-                          style={{
-                            padding: "4px 10px",
-                            borderRadius: "999px",
-                            backgroundColor: "rgba(239, 68, 68, 0.16)",
-                            color: isDark ? "#f87171" : "#b91c1c",
-                          }}
-                        >
-                          {item.reportersCount}{" "}
-                          {isAr ? "رائد أبلغوا" : "Reporters"}
-                        </span>
-                        <span
-                          style={{
-                            padding: "4px 10px",
-                            borderRadius: "999px",
-                            backgroundColor: palette.cardBg,
-                            border: `1px solid ${palette.border}`,
-                          }}
-                        >
-                          {isAr ? "درجة الأمان" : "Safety"}: {item.safetyScore}/100
-                        </span>
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "8px",
+                        }}
+                      >
+                        <strong style={{ fontSize: "14px", overflowWrap: "anywhere" }}>
+                          {item.target}
+                        </strong>
+                        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "12px", fontWeight: 700 }}>
+                          <span
+                            style={{
+                              padding: "4px 10px",
+                              borderRadius: "999px",
+                              backgroundColor: "rgba(239, 68, 68, 0.16)",
+                              color: isDark ? "#f87171" : "#b91c1c",
+                            }}
+                          >
+                            {item.reportersCount}{" "}
+                            {isAr ? "رائد أبلغوا" : "Reporters"}
+                          </span>
+                          <span
+                            style={{
+                              padding: "4px 10px",
+                              borderRadius: "999px",
+                              backgroundColor: palette.cardBg,
+                              border: `1px solid ${palette.border}`,
+                            }}
+                          >
+                            {isAr ? "درجة الأمان" : "Safety"}: {item.safetyScore}/100
+                          </span>
+                        </div>
+                      </div>
+
+                      <div style={{ fontSize: "13px", color: palette.muted, overflowWrap: "anywhere" }}>
+                        {isAr ? item.reasonAr : item.reasonEn}
+                      </div>
+                      <div style={{ fontSize: "11px", color: palette.muted }}>
+                        {isAr ? "آخر تحديث" : "Updated"}: {item.lastUpdated}
                       </div>
                     </div>
-
-                    <div style={{ fontSize: "13px", color: palette.muted, overflowWrap: "anywhere" }}>
-                      {isAr ? item.reasonAr : item.reasonEn}
-                    </div>
-                    <div style={{ fontSize: "11px", color: palette.muted }}>
-                      {isAr ? "آخر تحديث" : "Updated"}: {item.lastUpdated}
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
 
             <hr style={{ border: "none", borderTop: `1px solid ${palette.border}`, margin: 0 }} />
 
-            {/* نموذج تسجيل بلاغ جديد مع إرفاق Screenshot */}
             <div style={{ display: "grid", gap: "12px" }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 800 }}>
@@ -1592,7 +1514,6 @@ export default function HomePage() {
                   />
                 </div>
 
-                {/* إرفاق لقطة شاشة */}
                 <div
                   style={{
                     padding: "12px",
@@ -1732,7 +1653,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 5. الإعدادات */}
         {section === "settings" && (
           <section
             style={{
@@ -1871,7 +1791,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 6. الخصوصية */}
         {section === "privacy" && (
           <section
             style={{
@@ -1920,7 +1839,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 7. تواصل معنا */}
         {section === "contact" && (
           <section
             style={{
@@ -2025,7 +1943,6 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* فوتر بريميم بروابط تنقل سريعة */}
         <footer
           style={{
             backgroundColor: palette.cardBg,
