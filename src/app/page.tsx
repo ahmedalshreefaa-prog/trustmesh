@@ -21,6 +21,43 @@ type NavSection =
   | "privacy"
   | "contact";
 
+interface FlaggedRegistryItem {
+  id: string;
+  target: string;
+  targetType: "wallet" | "url";
+  reportersCount: number;
+  safetyScore: number; // 0 (خطر جداً) إلى 100 (آمن جداً)
+  riskLevel: RiskLevel;
+  reasonAr: string;
+  reasonEn: string;
+  lastUpdated: string;
+}
+
+const INITIAL_FLAGGED_ITEMS: FlaggedRegistryItem[] = [
+  {
+    id: "FLG-101",
+    target: "GCK7...49PQ",
+    targetType: "wallet",
+    reportersCount: 4,
+    safetyScore: 14,
+    riskLevel: "malicious",
+    reasonAr: "بلاغات متعددة عن إرسال تحويلات صغيرة مع روابط Memo احتيالية.",
+    reasonEn: "Multiple reports of micro-transfers paired with phishing Memo links.",
+    lastUpdated: "2026-12-08",
+  },
+  {
+    id: "FLG-102",
+    target: "https://pi-claim-bonus.example",
+    targetType: "url",
+    reportersCount: 7,
+    safetyScore: 6,
+    riskLevel: "malicious",
+    reasonAr: "نطاق يستخدم عبارات مطالبة مكافآت وهمية لاستدراج المستخدمين.",
+    reasonEn: "Domain uses fake reward claim lures commonly seen in phishing.",
+    lastUpdated: "2026-12-08",
+  },
+];
+
 const SAMPLE_MEMOS: MemoAlertItem[] = [
   {
     txId: "tx_904182a",
@@ -37,56 +74,166 @@ const SAMPLE_MEMOS: MemoAlertItem[] = [
     fromAccount: "GBD2...81LM",
     amount: "40.50 Pi",
     assetType: "native",
-    memo: "Order #7742 — invoice settlement",
+    memo: "سداد فاتورة كهرباء — رقم اشتراك #7742",
     suspiciousReason: null,
   },
 ];
 
-function evaluateLocalThreat(target: string, targetType: "url" | "wallet"): ThreatScanResult {
-  const normalized = target.trim().toLowerCase();
-  let riskLevel: RiskLevel = "safe";
-  let score = 12;
-  const reasons: string[] = ["No phishing lure, drain pattern, or spoofed prompt detected."];
+function evaluateCombinedTransaction(params: {
+  walletOrUrl: string;
+  memoText: string;
+  registry: FlaggedRegistryItem[];
+  isAr: boolean;
+}): {
+  result: ThreatScanResult;
+  safetyScore: number;
+  reportersMatched: number;
+} {
+  const targetClean = params.walletOrUrl.trim();
+  const memoClean = params.memoText.trim();
+  const targetLower = targetClean.toLowerCase();
+  const memoLower = memoClean.toLowerCase();
 
-  if (
-    normalized.includes("claim") ||
-    normalized.includes("free-pi") ||
-    normalized.includes("verify-wallet") ||
-    normalized.includes("airdrop") ||
-    normalized.includes("passphrase") ||
-    normalized.includes("seed")
-  ) {
-    riskLevel = "malicious";
-    score = 95;
-    reasons.splice(
-      0,
-      reasons.length,
-      "High-risk lure keywords commonly associated with Pi phishing or credential theft."
-    );
-  } else if (normalized.startsWith("http://") || normalized.length < 6) {
-    riskLevel = "suspicious";
-    score = 63;
-    reasons.splice(
-      0,
-      reasons.length,
-      "Unencrypted transport or short/incomplete target requires caution before trusting."
+  let riskScore = 10; // تبدأ منخفضة للمعاملات الطبيعية
+  const reasons: string[] = [];
+  let reportersMatched = 0;
+
+  // 1. مطابقة سجل البلاغات
+  const matchedFlag = params.registry.find(
+    (item) =>
+      targetLower &&
+      (item.target.toLowerCase() === targetLower ||
+        targetLower.includes(item.target.toLowerCase()))
+  );
+
+  if (matchedFlag) {
+    reportersMatched = matchedFlag.reportersCount;
+    riskScore += 75;
+    reasons.push(
+      params.isAr
+        ? `الهدف مسجل في قائمة البلاغات (${matchedFlag.reportersCount} رائد أبلغوا عليه).`
+        : `Target matches reported registry (${matchedFlag.reportersCount} reporter(s)).`
     );
   }
 
+  // 2. فحص المحفظة أو الرابط
+  if (!targetClean && !memoClean) {
+    return {
+      result: {
+        target: params.isAr ? "مدخل فارغ" : "Empty input",
+        targetType: "url",
+        riskLevel: "unknown",
+        score: 0,
+        reasons: [
+          params.isAr
+            ? "أدخل عنوان محفظة أو رابطاً أو نص Memo للتحقق قبل المعاملة."
+            : "Enter a wallet address, URL, or Memo text to check before transacting.",
+        ],
+        cached: false,
+        checkedAt: new Date().toISOString(),
+      },
+      safetyScore: 50,
+      reportersMatched: 0,
+    };
+  }
+
+  if (
+    targetLower.includes("claim") ||
+    targetLower.includes("free-pi") ||
+    targetLower.includes("verify-wallet") ||
+    targetLower.includes("airdrop") ||
+    targetLower.includes("passphrase") ||
+    targetLower.includes("seed")
+  ) {
+    riskScore += 60;
+    reasons.push(
+      params.isAr
+        ? "الرابط أو العنوان يحتوي على كلمات شائعة في صفحات التصيد أو انتحال التحقق."
+        : "Target contains keywords commonly used in phishing or fake verification pages."
+    );
+  } else if (targetLower.startsWith("http://")) {
+    riskScore += 25;
+    reasons.push(
+      params.isAr
+        ? "الرابط يستخدم HTTP غير المشفر بدلاً من HTTPS."
+        : "Link uses unencrypted HTTP instead of HTTPS."
+    );
+  }
+
+  // 3. فحص الـ Memo بإنصاف (لا نُعاقب الجمل الطبيعية مثل دفع فاتورة)
+  const hasUrlInMemo = /https?:\/\/|www\.|\.[a-z]{2,}\//i.test(memoClean);
+  const hasScamLureInMemo =
+    memoLower.includes("passphrase") ||
+    memoLower.includes("seed phrase") ||
+    memoLower.includes("claim bonus") ||
+    memoLower.includes("free pi") ||
+    memoLower.includes("unlock wallet") ||
+    memoLower.includes("مطالبة مكافأة") ||
+    memoLower.includes("ادخل الباسفريز") ||
+    memoLower.includes("كلمات السر");
+
+  if (hasScamLureInMemo) {
+    riskScore += 65;
+    reasons.push(
+      params.isAr
+        ? "نص الـ Memo يحتوي على عبارة استدراج أو طلب بيانات/مكافآت مشبوهة."
+        : "Memo contains suspicious lure wording or sensitive credential/reward prompts."
+    );
+  } else if (hasUrlInMemo) {
+    riskScore += 45;
+    reasons.push(
+      params.isAr
+        ? "نص الـ Memo يحتوي على رابط خارجي — لا تضغط على روابط داخل الـ Memo من مصادر غير موثوقة."
+        : "Memo contains an external link — avoid clicking links inside transaction memos from unknown senders."
+    );
+  }
+
+  // إذا لم تظهر إشارات سلبية، نعتبرها طبيعية/آمنة مبدئياً
+  if (reasons.length === 0) {
+    reasons.push(
+      params.isAr
+        ? "لا توجد بلاغات مسجلة ولا روابط أو عبارات استدراج مشبوهة في الـ Memo."
+        : "No flagged reports, suspicious links, or phishing prompts found in the Memo."
+    );
+    if (targetClean && !targetClean.startsWith("G") && targetClean.length < 20 && !targetClean.startsWith("http")) {
+      riskScore += 20;
+      reasons.push(
+        params.isAr
+          ? "تنبيه: صيغة الإدخال قصيرة أو غير مكتملة — تأكد من صحة العنوان أو الرابط."
+          : "Note: Input looks short or incomplete — double-check the address or URL."
+      );
+    }
+  }
+
+  const finalRiskScore = Math.min(100, Math.max(0, riskScore));
+  const safetyScore = Math.max(0, 100 - finalRiskScore);
+
+  let riskLevel: RiskLevel = "safe";
+  if (finalRiskScore >= 65) {
+    riskLevel = "malicious";
+  } else if (finalRiskScore >= 30) {
+    riskLevel = "suspicious";
+  }
+
   return {
-    target: target.trim(),
-    targetType,
-    riskLevel,
-    score,
-    reasons,
-    cached: false,
-    checkedAt: new Date().toISOString(),
+    result: {
+      target: targetClean || memoClean,
+      targetType: targetClean.startsWith("G") && targetClean.length >= 20 ? "wallet" : "url",
+      riskLevel,
+      score: finalRiskScore,
+      reasons,
+      cached: false,
+      checkedAt: new Date().toISOString(),
+    },
+    safetyScore,
+    reportersMatched,
   };
 }
 
-function analyzeDomainSpoof(rawInput: string): {
+function analyzeDomainSpoof(rawInput: string, isAr: boolean): {
   domain: string;
   score: number;
+  safetyScore: number;
   verdict: "safe" | "suspicious" | "malicious";
   findings: string[];
 } {
@@ -103,22 +250,33 @@ function analyzeDomainSpoof(rawInput: string): {
     return {
       domain: "—",
       score: 0,
+      safetyScore: 50,
       verdict: "suspicious",
-      findings: ["Enter a domain or link to analyze."],
+      findings: [isAr ? "أدخل نطاقاً أو رابطاً لتحليله." : "Enter a domain or link to analyze."],
     };
   }
 
   if (rawInput.trim().toLowerCase().startsWith("http://")) {
     score += 25;
-    findings.push("Uses unencrypted HTTP instead of HTTPS.");
+    findings.push(
+      isAr ? "يستخدم HTTP غير المشفر بدلاً من HTTPS." : "Uses unencrypted HTTP instead of HTTPS."
+    );
   }
   if (cleaned.includes("-") && (cleaned.includes("pi") || cleaned.includes("wallet"))) {
     score += 35;
-    findings.push("Hyphenated brand-like domain structure often used in lookalike pages.");
+    findings.push(
+      isAr
+        ? "بنية نطاق تحتوي على شرطات شائعة في الصفحات المشابهة للتصيد."
+        : "Hyphenated brand-like domain structure often used in lookalike pages."
+    );
   }
   if (/[^\x00-\x7F]/.test(cleaned)) {
     score += 40;
-    findings.push("Contains non-ASCII characters (potential homograph/IDN lookalike).");
+    findings.push(
+      isAr
+        ? "يحتوي على أحرف غير لاتينية قد تُستخدم لانتحال شكل نطاق آخر."
+        : "Contains non-ASCII characters (potential homograph/IDN lookalike)."
+    );
   }
   if (
     cleaned.includes("claim") ||
@@ -127,18 +285,32 @@ function analyzeDomainSpoof(rawInput: string): {
     cleaned.includes("unlock")
   ) {
     score += 30;
-    findings.push("Includes action/auth keywords frequently paired with fake verification pages.");
+    findings.push(
+      isAr
+        ? "يتضمن كلمات (claim / login / auth / unlock) المرتبطة بصفحات التحقق المزيفة."
+        : "Includes action/auth keywords frequently paired with fake verification pages."
+    );
   }
 
   const finalScore = Math.min(100, score);
   if (findings.length === 0) {
-    findings.push("No obvious lookalike or phishing heuristics triggered in local check.");
+    findings.push(
+      isAr
+        ? "لم تظهر مؤشرات انتحال واضحة في الفحص الأولي للنطاق."
+        : "No obvious lookalike or phishing heuristics triggered in local check."
+    );
   }
 
   const verdict: "safe" | "suspicious" | "malicious" =
     finalScore >= 70 ? "malicious" : finalScore >= 35 ? "suspicious" : "safe";
 
-  return { domain: cleaned, score: finalScore, verdict, findings };
+  return {
+    domain: cleaned,
+    score: finalScore,
+    safetyScore: Math.max(0, 100 - finalScore),
+    verdict,
+    findings,
+  };
 }
 
 export default function HomePage() {
@@ -147,19 +319,25 @@ export default function HomePage() {
   const [lang, setLang] = useState<LangMode>("ar");
   const [section, setSection] = useState<NavSection>("scanner");
 
-  // فحص التهديدات
-  const [targetType, setTargetType] = useState<"url" | "wallet">("url");
+  // سجل المحافظ والروابط المبلغ عنها (يتحدث فوراً مع إضافة البلاغات)
+  const [flaggedRegistry, setFlaggedRegistry] =
+    useState<FlaggedRegistryItem[]>(INITIAL_FLAGGED_ITEMS);
+
+  // فحص المعاملة / المحفظة / الرابط / Memo
   const [targetInput, setTargetInput] = useState("");
+  const [memoInput, setMemoInput] = useState("");
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<ThreatScanResult | null>(null);
+  const [scanSafetyScore, setScanSafetyScore] = useState<number | null>(null);
+  const [scanReportersCount, setScanReportersCount] = useState<number>(0);
   const [scanHistory, setScanHistory] = useState<ThreatScanResult[]>([]);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
 
   // حارس النطاقات والتصيد
   const [phishingInput, setPhishingInput] = useState("");
-  const [phishingReport, setPhishingReport] = useState<ReturnType<typeof analyzeDomainSpoof> | null>(
-    null
-  );
+  const [phishingReport, setPhishingReport] = useState<ReturnType<
+    typeof analyzeDomainSpoof
+  > | null>(null);
 
   // تنبيهات Memo
   const [memos] = useState<MemoAlertItem[]>(SAMPLE_MEMOS);
@@ -167,11 +345,15 @@ export default function HomePage() {
 
   // بلاغات الأدلة
   const [suspectTarget, setSuspectTarget] = useState("");
+  const [suspectType, setSuspectType] = useState<"wallet" | "url">("wallet");
   const [incidentDate, setIncidentDate] = useState("2026-12-08");
   const [txHash, setTxHash] = useState("");
+  const [evidenceFileName, setEvidenceFileName] = useState<string | null>(null);
+  const [evidencePreviewUrl, setEvidencePreviewUrl] = useState<string | null>(null);
   const [summary, setSummary] = useState("");
   const [reports, setReports] = useState<TheftEvidenceReport[]>([]);
   const [reportMsg, setReportMsg] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // الإعدادات
   const [autoStrictWarning, setAutoStrictWarning] = useState(true);
@@ -235,15 +417,15 @@ export default function HomePage() {
 
   const t = {
     topStatus: isAr
-      ? "متوافق مع Pi Browser والموبايل • معايير أمان متقدمة"
-      : "Optimized for Pi Browser & Mobile • Security Suite",
+      ? "متوافق مع Pi Browser والموبايل • فحص قبل المعاملة وسجل بلاغات"
+      : "Optimized for Pi Browser & Mobile • Pre-Tx Check & Live Registry",
     brandSub: "TRUSTMESH PI SECURITY • EXECUTIVE EDITION",
     title: isAr
       ? "منصة TrustMesh لحماية معاملات Pi واستخبارات التهديدات"
       : "TrustMesh Pi Transaction Shield & Threat Intelligence",
     subtitle: isAr
-      ? "حماية استباقية لفحص الروابط والمحافظ وكشف محاولات التصيد ومراقبة Memo وتوثيق الأدلة — لا يُطلب أي Passphrase أبدًا."
-      : "Proactive URL & wallet scanning, phishing lookalike guard, Memo anomaly alerts, and evidence logging — never enter your Passphrase.",
+      ? "تحقق من أمان المعاملة والمحفظة والـ Memo قبل التنفيذ، واطّلع على عدد المبلّغين ودرجة الأمان — لا يُطلب أي Passphrase أبدًا."
+      : "Check transaction, wallet, and Memo safety before acting, with reporter counts and safety scores — never enter your Passphrase.",
     zeroPass: isAr ? "بدون Passphrase أبدًا" : "Zero-Passphrase",
     darkBtn: isAr
       ? isDark
@@ -254,10 +436,10 @@ export default function HomePage() {
         : "Dark Mode",
     langBtn: isAr ? "English" : "العربية",
     nav: {
-      scanner: isAr ? "فحص التهديدات" : "Threat Scanner",
+      scanner: isAr ? "فحص المعاملة" : "Tx & Threat Check",
       phishing: isAr ? "حارس التصيد" : "Phishing Guard",
       memos: isAr ? "تنبيهات Memo" : "Memo Alerts",
-      reports: isAr ? "بلاغ الأدلة" : "Evidence Report",
+      reports: isAr ? "البلاغات والمحافظ" : "Reports & Registry",
       settings: isAr ? "الإعدادات" : "Settings",
       privacy: isAr ? "الخصوصية" : "Privacy",
       contact: isAr ? "تواصل معنا" : "Contact Us",
@@ -276,9 +458,7 @@ export default function HomePage() {
     fontSize: "15px",
   };
 
-  async function executeScan(rawTarget: string, rawType: "url" | "wallet") {
-    const clean = rawTarget.trim();
-    if (!clean) return;
+  async function executeCheck(rawTarget: string, rawMemo: string) {
     setScanning(true);
     setScanStatus(null);
 
@@ -286,40 +466,65 @@ export default function HomePage() {
       const res = await fetch("/api/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target: clean, targetType: rawType }),
+        body: JSON.stringify({
+          target: rawTarget.trim() || rawMemo.trim(),
+          targetType: "url",
+          memo: rawMemo.trim(),
+        }),
       });
       if (res.ok) {
         const data = (await res.json()) as ThreatScanResult;
         setScanResult(data);
+        setScanSafetyScore(Math.max(0, 100 - data.score));
+        setScanReportersCount(0);
         setScanHistory((prev) => [data, ...prev.slice(0, 4)]);
-        setScanStatus(isAr ? "تم الفحص عبر /api/scan" : "Scanned via /api/scan");
+        setScanStatus(isAr ? "تم التحقق عبر /api/scan" : "Checked via /api/scan");
         setScanning(false);
         return;
       }
     } catch {
-      // fallback محلي أثناء مرحلة تجهيز الواجهة
+      // fallback ذكي محلي
     }
 
-    const result = evaluateLocalThreat(clean, rawType);
-    setScanResult(result);
-    setScanHistory((prev) => [result, ...prev.slice(0, 4)]);
+    const evaluated = evaluateCombinedTransaction({
+      walletOrUrl: rawTarget,
+      memoText: rawMemo,
+      registry: flaggedRegistry,
+      isAr,
+    });
+
+    setScanResult(evaluated.result);
+    setScanSafetyScore(evaluated.safetyScore);
+    setScanReportersCount(evaluated.reportersMatched);
+    setScanHistory((prev) => [evaluated.result, ...prev.slice(0, 4)]);
     setScanStatus(
       isAr
-        ? "وضع معاينة تفاعلي (سيتم ربطه بالمحرك الخلفي في مرحلة الربط)"
-        : "Interactive preview mode (backend API wiring comes in the integration step)"
+        ? "تقييم فوري متعدد الإشارات (الـ Memo العادي مثل الفواتير لا يُصنّف خطيراً تلقائياً)"
+        : "Multi-signal instant check (ordinary memos like bills are not flagged as malicious)"
     );
     setScanning(false);
   }
 
-  function handleScanSubmit(e: React.FormEvent) {
+  function handleCheckSubmit(e: React.FormEvent) {
     e.preventDefault();
-    void executeScan(targetInput, targetType);
+    void executeCheck(targetInput, memoInput);
   }
 
-  function handlePhishingCheck(e: React.FormEvent) {
-    e.preventDefault();
-    if (!phishingInput.trim()) return;
-    setPhishingReport(analyzeDomainSpoof(phishingInput));
+  function handleEvidenceFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) {
+      setEvidenceFileName(null);
+      setEvidencePreviewUrl(null);
+      return;
+    }
+    setEvidenceFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setEvidencePreviewUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   }
 
   function handleSaveReport(e: React.FormEvent) {
@@ -332,25 +537,86 @@ export default function HomePage() {
       );
       return;
     }
+
+    const cleanTarget = suspectTarget.trim();
+    const reportId = `TM-${Date.now().toString().slice(-6)}`;
+
     const created: TheftEvidenceReport = {
-      reportId: `TM-${Date.now().toString().slice(-6)}`,
+      reportId,
       reporterUsername: user?.username || "guest_preview",
       reporterUid: user?.uid || "preview-session",
       incidentDate,
-      suspectWalletOrUrl: suspectTarget.trim(),
+      suspectWalletOrUrl: cleanTarget,
       txHash: txHash.trim() || undefined,
       summary: summary.trim(),
       createdAt: new Date().toLocaleString(isAr ? "ar-EG" : "en-US"),
     };
+
+    // تحديث عدّاد البلاغات ودرجة الأمان فوراً في القائمة
+    setFlaggedRegistry((prev) => {
+      const idx = prev.findIndex(
+        (item) => item.target.toLowerCase() === cleanTarget.toLowerCase()
+      );
+      if (idx >= 0) {
+        const updated = [...prev];
+        const nextCount = updated[idx].reportersCount + 1;
+        const nextSafety = Math.max(2, updated[idx].safetyScore - 4);
+        updated[idx] = {
+          ...updated[idx],
+          reportersCount: nextCount,
+          safetyScore: nextSafety,
+          riskLevel: "malicious",
+          lastUpdated: new Date().toISOString().slice(0, 10),
+        };
+        return updated;
+      }
+
+      const newEntry: FlaggedRegistryItem = {
+        id: `FLG-${Date.now().toString().slice(-4)}`,
+        target: cleanTarget,
+        targetType: suspectType,
+        reportersCount: 1,
+        safetyScore: 22,
+        riskLevel: "malicious",
+        reasonAr: summary.trim(),
+        reasonEn: summary.trim(),
+        lastUpdated: new Date().toISOString().slice(0, 10),
+      };
+      return [newEntry, ...prev];
+    });
+
     setReports((prev) => [created, ...prev]);
     setSuspectTarget("");
     setTxHash("");
     setSummary("");
+    setEvidenceFileName(null);
+    setEvidencePreviewUrl(null);
     setReportMsg(
       isAr
-        ? `تم تسجيل البلاغ ${created.reportId} بنجاح.`
-        : `Report ${created.reportId} recorded in session.`
+        ? `تم تسجيل البلاغ ${reportId} وإضافته فوراً إلى سجل المحافظ المبلغ عنها.`
+        : `Report ${reportId} recorded and added to the flagged registry immediately.`
     );
+  }
+
+  async function handleCopyReportSummary(rep: TheftEvidenceReport) {
+    const text = [
+      `TrustMesh Evidence Report: ${rep.reportId}`,
+      `Date: ${rep.incidentDate}`,
+      `Target: ${rep.suspectWalletOrUrl}`,
+      rep.txHash ? `Tx Hash: ${rep.txHash}` : null,
+      evidenceFileName ? `Screenshot attached: ${evidenceFileName}` : null,
+      `Summary: ${rep.summary}`,
+    ]
+      .filter(Boolean)
+      .join("\n");
+
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(rep.reportId);
+      setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      // تجاهل
+    }
   }
 
   function handleSaveSettings(e: React.FormEvent) {
@@ -381,21 +647,21 @@ export default function HomePage() {
       return {
         bg: "rgba(16, 185, 129, 0.16)",
         fg: isDark ? "#34d399" : "#047857",
-        label: isAr ? "آمن" : "SAFE",
+        label: isAr ? "المعاملة آمنة مبدئياً" : "LIKELY SAFE",
       };
     }
     if (level === "suspicious") {
       return {
         bg: "rgba(245, 158, 11, 0.18)",
         fg: isDark ? "#fbbf24" : "#b45309",
-        label: isAr ? "مريب" : "SUSPICIOUS",
+        label: isAr ? "تحذير — تحقق قبل التنفيذ" : "CAUTION — VERIFY FIRST",
       };
     }
     if (level === "malicious") {
       return {
         bg: "rgba(239, 68, 68, 0.18)",
         fg: isDark ? "#f87171" : "#b91c1c",
-        label: isAr ? "خطير" : "MALICIOUS",
+        label: isAr ? "غير آمن — خطر مرتفع" : "UNSAFE — HIGH RISK",
       };
     }
     return {
@@ -408,6 +674,11 @@ export default function HomePage() {
   const displayedMemos = onlySuspicious
     ? memos.filter((m) => Boolean(m.suspiciousReason))
     : memos;
+
+  const totalReportersInRegistry = flaggedRegistry.reduce(
+    (sum, item) => sum + item.reportersCount,
+    0
+  );
 
   return (
     <div
@@ -434,7 +705,7 @@ export default function HomePage() {
           minWidth: 0,
         }}
       >
-        {/* شريط التحكم العلوي: الوضع الليلي + اللغة */}
+        {/* شريط التحكم العلوي */}
         <div
           style={{
             display: "flex",
@@ -563,11 +834,11 @@ export default function HomePage() {
             </div>
           </div>
 
-          {/* بطاقات ملخص سريعة */}
+          {/* بطاقات إحصاءات واضحة بالأرقام */}
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(155px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
               gap: "10px",
             }}
           >
@@ -598,11 +869,10 @@ export default function HomePage() {
               }}
             >
               <div style={{ fontSize: "11px", color: "#94a3b8" }}>
-                {isAr ? "تنبيهات Memo" : "Memo Alerts"}
+                {isAr ? "إجمالي المبلّغين" : "Total Reporters"}
               </div>
               <div style={{ fontSize: "14px", fontWeight: 700, marginTop: "3px" }}>
-                {memos.filter((m) => Boolean(m.suspiciousReason)).length}{" "}
-                {isAr ? "تنبيه" : "Alerts"}
+                {totalReportersInRegistry} {isAr ? "رائد" : "Reporters"}
               </div>
             </div>
 
@@ -616,10 +886,10 @@ export default function HomePage() {
               }}
             >
               <div style={{ fontSize: "11px", color: "#94a3b8" }}>
-                {isAr ? "الفحوصات المنفذة" : "Scans in Session"}
+                {isAr ? "الأهداف المبلغ عنها" : "Flagged Targets"}
               </div>
               <div style={{ fontSize: "14px", fontWeight: 700, marginTop: "3px" }}>
-                {scanHistory.length} {isAr ? "فحص" : "Scans"}
+                {flaggedRegistry.length} {isAr ? "عنصر" : "Items"}
               </div>
             </div>
 
@@ -633,16 +903,16 @@ export default function HomePage() {
               }}
             >
               <div style={{ fontSize: "11px", color: "#94a3b8" }}>
-                {isAr ? "بلاغات الجلسة" : "Session Reports"}
+                {isAr ? "فحوصات الجلسة" : "Session Checks"}
               </div>
               <div style={{ fontSize: "14px", fontWeight: 700, marginTop: "3px" }}>
-                {reports.length} {isAr ? "بلاغ" : "Reports"}
+                {scanHistory.length} {isAr ? "فحص" : "Checks"}
               </div>
             </div>
           </div>
         </header>
 
-        {/* بوابة مصادقة Pi — متزامنة مع اللغة والمظهر */}
+        {/* بوابة مصادقة Pi */}
         <PiAuthGate user={user} onUserChange={setUser} lang={lang} theme={theme} />
 
         {/* شريط التنقل الرئيسي */}
@@ -684,7 +954,7 @@ export default function HomePage() {
           })}
         </nav>
 
-        {/* 1. فحص التهديدات */}
+        {/* 1. فحص المعاملة / المحفظة / الرابط / Memo */}
         {section === "scanner" && (
           <section
             style={{
@@ -699,26 +969,28 @@ export default function HomePage() {
           >
             <div>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
-                {isAr ? "فحص الروابط وعناوين المحافظ" : "URL & Wallet Risk Scanner"}
+                {isAr
+                  ? "فحص المعاملة والمحفظة والـ Memo قبل التنفيذ"
+                  : "Pre-Transaction Wallet, Link & Memo Check"}
               </h2>
               <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted, lineHeight: 1.55 }}>
                 {isAr
-                  ? "تحقق من الرابط أو المحفظة قبل التفاعل أو إرسال أي معاملة، أو جرّب سيناريو جاهز بنقرة واحدة."
-                  : "Inspect a link or wallet address before interacting or signing, or test a sample scenario in one tap."}
+                  ? "أدخل محفظة أو رابطاً أو نص Memo للتحقق هل المعاملة آمنة أو مشكوك فيها أو غير آمنة. الجمل العادية (مثل دفع فاتورة) لا تُصنّف خطيرة تلقائياً."
+                  : "Enter a wallet, link, or Memo text to check if a transaction looks safe, needs caution, or is unsafe. Normal memos (like paying a bill) are not flagged automatically."}
               </p>
             </div>
 
             {/* أزرار تجربة سريعة */}
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
               <span style={{ fontSize: "12px", color: palette.muted }}>
-                {isAr ? "تجربة سريعة:" : "Quick test:"}
+                {isAr ? "سيناريوهات سريعة:" : "Quick scenarios:"}
               </span>
               <button
                 type="button"
                 onClick={() => {
-                  setTargetType("url");
-                  setTargetInput("https://pi-claim-bonus.example");
-                  void executeScan("https://pi-claim-bonus.example", "url");
+                  setTargetInput("GBD2...81LM");
+                  setMemoInput("سداد فاتورة كهرباء — رقم اشتراك #7742");
+                  void executeCheck("GBD2...81LM", "سداد فاتورة كهرباء — رقم اشتراك #7742");
                 }}
                 style={{
                   minHeight: "34px",
@@ -731,14 +1003,14 @@ export default function HomePage() {
                   cursor: "pointer",
                 }}
               >
-                {isAr ? "رابط احتيال تجريبي" : "Sample Phishing URL"}
+                {isAr ? "معاملة فاتورة عادية" : "Normal Bill Memo"}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setTargetType("url");
-                  setTargetInput("https://minepi.com");
-                  void executeScan("https://minepi.com", "url");
+                  setTargetInput("GCK7...49PQ");
+                  setMemoInput("Claim bonus reward at pi-verify-claim.example");
+                  void executeCheck("GCK7...49PQ", "Claim bonus reward at pi-verify-claim.example");
                 }}
                 style={{
                   minHeight: "34px",
@@ -751,43 +1023,41 @@ export default function HomePage() {
                   cursor: "pointer",
                 }}
               >
-                {isAr ? "رابط آمن تجريبي" : "Sample Safe URL"}
+                {isAr ? "محفظة مبلغ عليها + رابط Memo" : "Flagged Wallet + Memo Link"}
               </button>
             </div>
 
-            <form
-              onSubmit={handleScanSubmit}
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                gap: "10px",
-                alignItems: "stretch",
-              }}
-            >
-              <select
-                value={targetType}
-                onChange={(e) => setTargetType(e.target.value as "url" | "wallet")}
-                style={inputStyle}
+            <form onSubmit={handleCheckSubmit} style={{ display: "grid", gap: "10px" }}>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                  gap: "10px",
+                }}
               >
-                <option value="url">{isAr ? "نوع الفحص: رابط (URL)" : "Type: URL"}</option>
-                <option value="wallet">{isAr ? "نوع الفحص: محفظة (Wallet)" : "Type: Wallet"}</option>
-              </select>
-
-              <input
-                type="text"
-                value={targetInput}
-                onChange={(e) => setTargetInput(e.target.value)}
-                placeholder={
-                  isAr
-                    ? targetType === "url"
-                      ? "مثال: https://claim-pi.example"
-                      : "مثال: GCK7...49PQ"
-                    : targetType === "url"
-                      ? "e.g. https://claim-pi.example"
-                      : "e.g. GCK7...49PQ"
-                }
-                style={inputStyle}
-              />
+                <input
+                  type="text"
+                  value={targetInput}
+                  onChange={(e) => setTargetInput(e.target.value)}
+                  placeholder={
+                    isAr
+                      ? "عنوان المحفظة أو الرابط (مثال: GCK7...49PQ أو https://...)"
+                      : "Wallet address or URL (e.g. GCK7...49PQ or https://...)"
+                  }
+                  style={inputStyle}
+                />
+                <input
+                  type="text"
+                  value={memoInput}
+                  onChange={(e) => setMemoInput(e.target.value)}
+                  placeholder={
+                    isAr
+                      ? "نص الـ Memo للمعاملة (اختياري)"
+                      : "Transaction Memo text (optional)"
+                  }
+                  style={inputStyle}
+                />
+              </div>
 
               <button
                 type="submit"
@@ -806,11 +1076,11 @@ export default function HomePage() {
               >
                 {scanning
                   ? isAr
-                    ? "جاري الفحص..."
-                    : "Scanning..."
+                    ? "جاري التحقق..."
+                    : "Checking..."
                   : isAr
-                    ? "بدء الفحص"
-                    : "Run Scan"}
+                    ? "تحقق من المعاملة الآن"
+                    : "Check Transaction Now"}
               </button>
             </form>
 
@@ -828,7 +1098,7 @@ export default function HomePage() {
                   borderRadius: "14px",
                   padding: "16px",
                   display: "grid",
-                  gap: "10px",
+                  gap: "12px",
                   minWidth: 0,
                 }}
               >
@@ -857,34 +1127,67 @@ export default function HomePage() {
                           fontWeight: 800,
                         }}
                       >
-                        {badge.label} • {scanResult.score}/100
+                        {badge.label}
                       </span>
                     );
                   })()}
                 </div>
 
-                {/* شريط تقدم بصري للدرجة */}
+                {/* أرقام واضحة: درجة الأمان + درجة الخطورة + عدد المبلّغين */}
                 <div
                   style={{
-                    width: "100%",
-                    height: "8px",
-                    borderRadius: "999px",
-                    backgroundColor: isDark ? "#1e293b" : "#e2e8f0",
-                    overflow: "hidden",
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))",
+                    gap: "8px",
                   }}
                 >
                   <div
                     style={{
-                      width: `${Math.min(100, Math.max(0, scanResult.score))}%`,
-                      height: "100%",
-                      backgroundColor:
-                        scanResult.riskLevel === "malicious"
-                          ? "#ef4444"
-                          : scanResult.riskLevel === "suspicious"
-                            ? "#f59e0b"
-                            : "#10b981",
+                      padding: "10px 12px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.border}`,
+                      backgroundColor: palette.cardBg,
                     }}
-                  />
+                  >
+                    <div style={{ fontSize: "11px", color: palette.muted }}>
+                      {isAr ? "درجة الأمان" : "Safety Score"}
+                    </div>
+                    <div style={{ fontSize: "16px", fontWeight: 800, marginTop: "2px" }}>
+                      {scanSafetyScore ?? Math.max(0, 100 - scanResult.score)} / 100
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.border}`,
+                      backgroundColor: palette.cardBg,
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: palette.muted }}>
+                      {isAr ? "مؤشر الخطورة" : "Risk Score"}
+                    </div>
+                    <div style={{ fontSize: "16px", fontWeight: 800, marginTop: "2px" }}>
+                      {scanResult.score} / 100
+                    </div>
+                  </div>
+
+                  <div
+                    style={{
+                      padding: "10px 12px",
+                      borderRadius: "10px",
+                      border: `1px solid ${palette.border}`,
+                      backgroundColor: palette.cardBg,
+                    }}
+                  >
+                    <div style={{ fontSize: "11px", color: palette.muted }}>
+                      {isAr ? "مبلّغون مطابقون" : "Matched Reporters"}
+                    </div>
+                    <div style={{ fontSize: "16px", fontWeight: 800, marginTop: "2px" }}>
+                      {scanReportersCount} {isAr ? "رائد" : "Users"}
+                    </div>
+                  </div>
                 </div>
 
                 <ul
@@ -928,13 +1231,17 @@ export default function HomePage() {
               </h2>
               <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted, lineHeight: 1.55 }}>
                 {isAr
-                  ? "تحقق من اسم النطاق أو الرابط قبل إدخال أي بيانات أو التفاعل مع صفحات تدّعي تقديم مكافآت Pi."
-                  : "Check a domain or link for lookalike patterns, unencrypted links, or credential-harvesting lures."}
+                  ? "تحقق من اسم النطاق أو الرابط قبل فتحه داخل Pi Browser."
+                  : "Check a domain or link for lookalike patterns before opening inside Pi Browser."}
               </p>
             </div>
 
             <form
-              onSubmit={handlePhishingCheck}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!phishingInput.trim()) return;
+                setPhishingReport(analyzeDomainSpoof(phishingInput, isAr));
+              }}
               style={{
                 display: "grid",
                 gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
@@ -993,23 +1300,19 @@ export default function HomePage() {
                   <strong style={{ fontSize: "14px", overflowWrap: "anywhere" }}>
                     {phishingReport.domain}
                   </strong>
-                  {(() => {
-                    const pill = getRiskPill(phishingReport.verdict);
-                    return (
-                      <span
-                        style={{
-                          backgroundColor: pill.bg,
-                          color: pill.fg,
-                          padding: "5px 12px",
-                          borderRadius: "999px",
-                          fontSize: "12px",
-                          fontWeight: 800,
-                        }}
-                      >
-                        {pill.label} • {phishingReport.score}/100
-                      </span>
-                    );
-                  })()}
+                  <span
+                    style={{
+                      backgroundColor: palette.cardBg,
+                      border: `1px solid ${palette.border}`,
+                      padding: "5px 12px",
+                      borderRadius: "999px",
+                      fontSize: "12px",
+                      fontWeight: 700,
+                    }}
+                  >
+                    {isAr ? "درجة الأمان" : "Safety"}: {phishingReport.safetyScore}/100 •{" "}
+                    {isAr ? "الخطورة" : "Risk"}: {phishingReport.score}/100
+                  </span>
                 </div>
                 <ul
                   style={{
@@ -1057,8 +1360,8 @@ export default function HomePage() {
                 </h2>
                 <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted }}>
                   {isAr
-                    ? "رصد الروابط أو العبارات المشبوهة داخل حقل Memo للمعاملات."
-                    : "Detect suspicious links or prompts inside transaction memos."}
+                    ? "التمييز بين المعاملات الطبيعية (مثل سداد الفواتير) والمعاملات التي تحوي روابط أو استدراجاً."
+                    : "Distinguish normal memos (such as utility bills) from memos carrying links or phishing lures."}
                 </p>
               </div>
               <label
@@ -1115,7 +1418,7 @@ export default function HomePage() {
                     {isAr ? "الحساب" : "From"}: <code>{item.fromAccount}</code> • Memo:{" "}
                     <code>{item.memo || "—"}</code>
                   </div>
-                  {item.suspiciousReason && (
+                  {item.suspiciousReason ? (
                     <div
                       style={{
                         fontSize: "13px",
@@ -1126,6 +1429,16 @@ export default function HomePage() {
                     >
                       {item.suspiciousReason}
                     </div>
+                  ) : (
+                    <div
+                      style={{
+                        fontSize: "12px",
+                        color: isDark ? "#34d399" : "#047857",
+                        fontWeight: 600,
+                      }}
+                    >
+                      {isAr ? "Memo طبيعي — لا توجد مؤشرات استدراج أو روابط" : "Normal memo — no link or lure"}
+                    </div>
                   )}
                 </div>
               ))}
@@ -1133,7 +1446,7 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* 4. تسجيل بلاغ أدلة */}
+        {/* 4. البلاغات وسجل المحافظ بالأرقام + تسجيل بلاغ جديد */}
         {section === "reports" && (
           <section
             style={{
@@ -1142,118 +1455,280 @@ export default function HomePage() {
               borderRadius: "16px",
               padding: "18px",
               display: "grid",
-              gap: "14px",
+              gap: "18px",
               minWidth: 0,
             }}
           >
-            <div>
+            {/* سجل المحافظ والروابط المبلغ عنها بالأرقام */}
+            <div style={{ display: "grid", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
-                {isAr ? "تسجيل بلاغ أدلة" : "Incident & Evidence Log"}
-              </h2>
-              <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted }}>
                 {isAr
-                  ? "توثيق بيانات المحفظة أو الرابط المشتبه به وتفاصيل الواقعة."
-                  : "Record suspect wallet/URL evidence and incident details."}
+                  ? "سجل المحافظ والروابط المبلغ عنها (أرقام حية)"
+                  : "Flagged Wallets & Links Registry (Live Counts)"}
+              </h2>
+              <p style={{ margin: 0, fontSize: "13px", color: palette.muted }}>
+                {isAr
+                  ? "كل عنصر يوضح عدد الرواد المبلّغين ودرجة الأمان الحالية، ويتحدث فوراً عند تسجيل بلاغ جديد."
+                  : "Shows exact reporter count and safety score per item, updating immediately when a new report is added."}
               </p>
-            </div>
 
-            <form onSubmit={handleSaveReport} style={{ display: "grid", gap: "10px" }}>
-              <div
-                style={{
-                  display: "grid",
-                  gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-                  gap: "10px",
-                }}
-              >
-                <input
-                  type="text"
-                  value={suspectTarget}
-                  onChange={(e) => setSuspectTarget(e.target.value)}
-                  placeholder={isAr ? "المحفظة أو الرابط المشتبه به *" : "Suspect wallet or URL *"}
-                  style={inputStyle}
-                />
-                <input
-                  type="date"
-                  value={incidentDate}
-                  onChange={(e) => setIncidentDate(e.target.value)}
-                  style={inputStyle}
-                />
-                <input
-                  type="text"
-                  value={txHash}
-                  onChange={(e) => setTxHash(e.target.value)}
-                  placeholder={
-                    isAr ? "رقم المعاملة / Tx Hash (اختياري)" : "Transaction hash (optional)"
-                  }
-                  style={inputStyle}
-                />
-              </div>
-
-              <textarea
-                rows={3}
-                value={summary}
-                onChange={(e) => setSummary(e.target.value)}
-                placeholder={isAr ? "اكتب ملخصاً دقيقاً للواقعة *" : "Describe the incident clearly *"}
-                style={inputStyle}
-              />
-
-              <button
-                type="submit"
-                style={{
-                  minHeight: "46px",
-                  width: "100%",
-                  padding: "11px 20px",
-                  borderRadius: "11px",
-                  border: "none",
-                  backgroundColor: palette.accent,
-                  color: isDark ? "#06101d" : "#ffffff",
-                  fontWeight: 700,
-                  fontSize: "14px",
-                  cursor: "pointer",
-                }}
-              >
-                {isAr ? "حفظ البلاغ" : "Save Evidence Report"}
-              </button>
-            </form>
-
-            {reportMsg && (
-              <div
-                style={{
-                  fontSize: "13px",
-                  fontWeight: 600,
-                  color: isDark ? "#34d399" : "#047857",
-                  overflowWrap: "anywhere",
-                }}
-              >
-                {reportMsg}
-              </div>
-            )}
-
-            {reports.length > 0 && (
               <div style={{ display: "grid", gap: "10px" }}>
-                {reports.map((rep) => (
+                {flaggedRegistry.map((item) => (
                   <div
-                    key={rep.reportId}
+                    key={item.id}
                     style={{
                       backgroundColor: palette.cardSoft,
                       border: `1px solid ${palette.border}`,
-                      borderRadius: "12px",
-                      padding: "13px",
-                      fontSize: "13px",
+                      borderRadius: "13px",
+                      padding: "14px",
+                      display: "grid",
+                      gap: "8px",
                       minWidth: 0,
                     }}
                   >
-                    <strong style={{ overflowWrap: "anywhere" }}>
-                      {rep.reportId} • {rep.suspectWalletOrUrl}
-                    </strong>{" "}
-                    <span style={{ color: palette.muted }}>({rep.incidentDate})</span>
-                    <div style={{ marginTop: "6px", color: palette.text, overflowWrap: "anywhere" }}>
-                      {rep.summary}
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: "8px",
+                      }}
+                    >
+                      <strong style={{ fontSize: "14px", overflowWrap: "anywhere" }}>
+                        {item.target}
+                      </strong>
+                      <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", fontSize: "12px", fontWeight: 700 }}>
+                        <span
+                          style={{
+                            padding: "4px 10px",
+                            borderRadius: "999px",
+                            backgroundColor: "rgba(239, 68, 68, 0.16)",
+                            color: isDark ? "#f87171" : "#b91c1c",
+                          }}
+                        >
+                          {item.reportersCount}{" "}
+                          {isAr ? "رائد أبلغوا" : "Reporters"}
+                        </span>
+                        <span
+                          style={{
+                            padding: "4px 10px",
+                            borderRadius: "999px",
+                            backgroundColor: palette.cardBg,
+                            border: `1px solid ${palette.border}`,
+                          }}
+                        >
+                          {isAr ? "درجة الأمان" : "Safety"}: {item.safetyScore}/100
+                        </span>
+                      </div>
+                    </div>
+
+                    <div style={{ fontSize: "13px", color: palette.muted, overflowWrap: "anywhere" }}>
+                      {isAr ? item.reasonAr : item.reasonEn}
+                    </div>
+                    <div style={{ fontSize: "11px", color: palette.muted }}>
+                      {isAr ? "آخر تحديث" : "Updated"}: {item.lastUpdated}
                     </div>
                   </div>
                 ))}
               </div>
-            )}
+            </div>
+
+            <hr style={{ border: "none", borderTop: `1px solid ${palette.border}`, margin: 0 }} />
+
+            {/* نموذج تسجيل بلاغ جديد مع إرفاق Screenshot */}
+            <div style={{ display: "grid", gap: "12px" }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 800 }}>
+                  {isAr ? "تسجيل بلاغ جديد وإرفاق لقطة شاشة" : "Submit New Report & Screenshot"}
+                </h3>
+                <p style={{ margin: "4px 0 0", fontSize: "12px", color: palette.muted, lineHeight: 1.55 }}>
+                  {isAr
+                    ? "يساعد بلاغك في تحذير مستخدمي TrustMesh فوراً وتجهيز ملخص أدلة منظم لك؛ لا يتم إرسال أي Passphrase أبدًا."
+                    : "Alerts TrustMesh users immediately and prepares a structured evidence summary for you; never include a Passphrase."}
+                </p>
+              </div>
+
+              <form onSubmit={handleSaveReport} style={{ display: "grid", gap: "10px" }}>
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
+                    gap: "10px",
+                  }}
+                >
+                  <select
+                    value={suspectType}
+                    onChange={(e) => setSuspectType(e.target.value as "wallet" | "url")}
+                    style={inputStyle}
+                  >
+                    <option value="wallet">{isAr ? "محفظة مشتبه بها" : "Suspect Wallet"}</option>
+                    <option value="url">{isAr ? "رابط احتيال" : "Phishing URL"}</option>
+                  </select>
+
+                  <input
+                    type="text"
+                    value={suspectTarget}
+                    onChange={(e) => setSuspectTarget(e.target.value)}
+                    placeholder={isAr ? "عنوان المحفظة أو الرابط *" : "Suspect wallet or URL *"}
+                    style={inputStyle}
+                  />
+
+                  <input
+                    type="date"
+                    value={incidentDate}
+                    onChange={(e) => setIncidentDate(e.target.value)}
+                    style={inputStyle}
+                  />
+
+                  <input
+                    type="text"
+                    value={txHash}
+                    onChange={(e) => setTxHash(e.target.value)}
+                    placeholder={
+                      isAr ? "رقم المعاملة / Tx Hash (اختياري)" : "Transaction hash (optional)"
+                    }
+                    style={inputStyle}
+                  />
+                </div>
+
+                {/* إرفاق لقطة شاشة */}
+                <div
+                  style={{
+                    padding: "12px",
+                    borderRadius: "11px",
+                    border: `1px dashed ${palette.border}`,
+                    backgroundColor: palette.cardSoft,
+                    display: "grid",
+                    gap: "8px",
+                  }}
+                >
+                  <label style={{ fontSize: "13px", fontWeight: 600 }}>
+                    {isAr
+                      ? "إرفاق لقطة شاشة للمعاملة (اختياري — للمعاينة والتصدير)"
+                      : "Attach transaction screenshot (optional — for preview & export)"}
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleEvidenceFileChange}
+                    style={{ fontSize: "13px", color: palette.muted }}
+                  />
+                  {evidenceFileName && (
+                    <div style={{ fontSize: "12px", color: palette.accent }}>
+                      {evidenceFileName}
+                    </div>
+                  )}
+                  {evidencePreviewUrl && (
+                    <img
+                      src={evidencePreviewUrl}
+                      alt="Evidence preview"
+                      style={{
+                        maxWidth: "260px",
+                        maxHeight: "160px",
+                        borderRadius: "8px",
+                        objectFit: "cover",
+                        border: `1px solid ${palette.border}`,
+                      }}
+                    />
+                  )}
+                </div>
+
+                <textarea
+                  rows={3}
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  placeholder={
+                    isAr
+                      ? "اشرح ما حدث بدقة (مثلاً: تحويل مشبوه أو رابط احتيال في Memo) *"
+                      : "Describe what happened clearly (e.g. suspicious transfer or Memo link) *"
+                  }
+                  style={inputStyle}
+                />
+
+                <button
+                  type="submit"
+                  style={{
+                    minHeight: "46px",
+                    width: "100%",
+                    padding: "11px 20px",
+                    borderRadius: "11px",
+                    border: "none",
+                    backgroundColor: palette.accent,
+                    color: isDark ? "#06101d" : "#ffffff",
+                    fontWeight: 700,
+                    fontSize: "14px",
+                    cursor: "pointer",
+                  }}
+                >
+                  {isAr ? "إرسال البلاغ وتحديث السجل" : "Submit Report & Update Registry"}
+                </button>
+              </form>
+
+              {reportMsg && (
+                <div
+                  style={{
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    color: isDark ? "#34d399" : "#047857",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {reportMsg}
+                </div>
+              )}
+
+              {reports.length > 0 && (
+                <div style={{ display: "grid", gap: "10px" }}>
+                  {reports.map((rep) => (
+                    <div
+                      key={rep.reportId}
+                      style={{
+                        backgroundColor: palette.cardSoft,
+                        border: `1px solid ${palette.border}`,
+                        borderRadius: "12px",
+                        padding: "13px",
+                        fontSize: "13px",
+                        display: "grid",
+                        gap: "6px",
+                        minWidth: 0,
+                      }}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                        <strong style={{ overflowWrap: "anywhere" }}>
+                          {rep.reportId} • {rep.suspectWalletOrUrl}
+                        </strong>
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyReportSummary(rep)}
+                          style={{
+                            padding: "5px 10px",
+                            borderRadius: "8px",
+                            border: `1px solid ${palette.border}`,
+                            backgroundColor: palette.cardBg,
+                            color: palette.text,
+                            fontSize: "12px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          {copiedId === rep.reportId
+                            ? isAr
+                              ? "تم النسخ"
+                              : "Copied"
+                            : isAr
+                              ? "نسخ ملخص البلاغ"
+                              : "Copy Summary"}
+                        </button>
+                      </div>
+                      <span style={{ color: palette.muted, fontSize: "12px" }}>
+                        {rep.incidentDate} {rep.txHash ? `• Tx: ${rep.txHash}` : ""}
+                      </span>
+                      <div style={{ color: palette.text, overflowWrap: "anywhere" }}>{rep.summary}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         )}
 
@@ -1433,8 +1908,8 @@ export default function HomePage() {
               </li>
               <li>
                 {isAr
-                  ? "تفضيلات المظهر واللغة تُحفظ محلياً في المتصفح ويمكنك مسح بيانات الجلسة أو تسجيل الخروج في أي وقت."
-                  : "Theme and language choices stay in browser storage; clear session data or sign out anytime."}
+                  ? "البلاغات في TrustMesh تحذّر مستخدمي المنصة وتجهّز ملف أدلة منظماً للمبلّغ، ولا تمثل قناة إرسال آلية للكور تيم."
+                  : "Reports in TrustMesh warn platform users and organize an evidence summary for the reporter; they do not auto-submit to the Core Team."}
               </li>
               <li>
                 {isAr
