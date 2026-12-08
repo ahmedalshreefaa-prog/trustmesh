@@ -1,46 +1,75 @@
-import { NextRequest, NextResponse } from "next/server";
-import type { TheftEvidenceReport } from "@/types/security";
+import { NextResponse } from "next/server";
 
-export async function POST(req: NextRequest) {
+interface IncomingReportPayload {
+  targetType?: "wallet" | "url";
+  suspectWalletOrUrl?: string;
+  incidentDate?: string;
+  txHash?: string;
+  summary?: string;
+  reporterUsername?: string;
+  reporterUid?: string;
+}
+
+const inMemoryReports: Array<{
+  reportId: string;
+  targetType: "wallet" | "url";
+  suspectWalletOrUrl: string;
+  incidentDate: string;
+  txHash?: string;
+  summary: string;
+  reporterUsername: string;
+  createdAt: string;
+}> = [];
+
+export async function GET() {
+  return NextResponse.json(
+    {
+      reports: inMemoryReports,
+      count: inMemoryReports.length,
+    },
+    { status: 200 }
+  );
+}
+
+export async function POST(req: Request) {
   try {
-    const body = (await req.json()) as {
-      reporterUsername?: string;
-      reporterUid?: string;
-      incidentDate?: string;
-      suspectWalletOrUrl?: string;
-      txHash?: string;
-      summary?: string;
-    };
+    const body = (await req.json()) as IncomingReportPayload;
+    const suspect = (body.suspectWalletOrUrl ?? "").trim();
+    const summary = (body.summary ?? "").trim();
 
-    const suspectTarget = body.suspectWalletOrUrl?.trim();
-    const summary = body.summary?.trim();
-
-    if (!suspectTarget || !summary) {
+    if (!suspect || !summary) {
       return NextResponse.json(
-        { error: "يرجى إدخال عنوان المحفظة أو الرابط المشبوه ووصف مختصر للواقعة." },
+        { error: "suspectWalletOrUrl and summary are required" },
         { status: 400 }
       );
     }
 
-    const nowIso = new Date().toISOString();
-    const randomSuffix = Math.random().toString(36).slice(2, 8).toUpperCase();
-
-    const report: TheftEvidenceReport = {
-      reportId: `TM-${Date.now()}-${randomSuffix}`,
-      reporterUsername: body.reporterUsername?.trim() || "guest_preview",
-      reporterUid: body.reporterUid?.trim() || "unverified",
-      incidentDate: body.incidentDate?.trim() || nowIso.slice(0, 10),
-      suspectWalletOrUrl: suspectTarget,
-      txHash: body.txHash?.trim() || undefined,
+    const reportId = `TM-${Date.now().toString().slice(-6)}`;
+    const record = {
+      reportId,
+      targetType: body.targetType === "url" ? ("url" as const) : ("wallet" as const),
+      suspectWalletOrUrl: suspect,
+      incidentDate: (body.incidentDate ?? "").trim() || new Date().toISOString().slice(0, 10),
+      txHash: (body.txHash ?? "").trim() || undefined,
       summary,
-      createdAt: nowIso,
+      reporterUsername: (body.reporterUsername ?? "guest_preview").trim(),
+      createdAt: new Date().toISOString(),
     };
 
-    return NextResponse.json({ report }, { status: 201 });
+    inMemoryReports.unshift(record);
+
+    return NextResponse.json(
+      {
+        ok: true,
+        report: record,
+        totalCount: inMemoryReports.length,
+      },
+      { status: 201 }
+    );
   } catch {
     return NextResponse.json(
-      { error: "تعذر إنشاء تقرير الأدلة حاليًا." },
-      { status: 500 }
+      { error: "Invalid report payload" },
+      { status: 400 }
     );
   }
 }
