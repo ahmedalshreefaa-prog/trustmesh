@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { PiAuthGate } from "@/components/PiAuthGate";
 import type {
   MemoAlertItem,
@@ -10,7 +10,9 @@ import type {
   ThreatScanResult,
 } from "@/types/security";
 
-type ActiveTab = "scanner" | "memos" | "reports";
+type ThemeMode = "dark" | "light";
+type LangMode = "ar" | "en";
+type NavSection = "scanner" | "memos" | "reports" | "settings" | "privacy" | "contact";
 
 const SAMPLE_MEMOS: MemoAlertItem[] = [
   {
@@ -33,38 +35,26 @@ const SAMPLE_MEMOS: MemoAlertItem[] = [
   },
 ];
 
-function getRiskBadgeStyle(level: RiskLevel): React.CSSProperties {
-  switch (level) {
-    case "safe":
-      return { backgroundColor: "#dcfce7", color: "#166534", border: "1px solid #86efac" };
-    case "suspicious":
-      return { backgroundColor: "#fef9c3", color: "#854d0e", border: "1px solid #fde047" };
-    case "malicious":
-      return { backgroundColor: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5" };
-    default:
-      return { backgroundColor: "#f3f4f6", color: "#374151", border: "1px solid #d1d5db" };
-  }
-}
-
-function buildLocalPreviewScan(target: string, targetType: "url" | "wallet"): ThreatScanResult {
+function evaluateLocalThreat(target: string, targetType: "url" | "wallet"): ThreatScanResult {
   const normalized = target.trim().toLowerCase();
   let riskLevel: RiskLevel = "safe";
-  let score = 12;
-  const reasons: string[] = ["لم يتم رصد مؤشرات خطورة فورية في الفحص الأولي."];
+  let score = 14;
+  const reasons: string[] = ["No immediate high-risk phishing or drain indicators detected."];
 
   if (
     normalized.includes("claim") ||
     normalized.includes("free-pi") ||
     normalized.includes("verify-wallet") ||
-    normalized.includes("airdrop")
+    normalized.includes("airdrop") ||
+    normalized.includes("passphrase")
   ) {
     riskLevel = "malicious";
-    score = 92;
-    reasons.splice(0, reasons.length, "الكلمات المفتاحية ترتبط بنماذج تصيد أو سحب أرصدة شائعة.");
-  } else if (normalized.includes("http://") || normalized.length < 6) {
+    score = 94;
+    reasons.splice(0, reasons.length, "High-risk keywords commonly used in credential/wallet phishing.");
+  } else if (normalized.startsWith("http://") || normalized.length < 6) {
     riskLevel = "suspicious";
-    score = 58;
-    reasons.splice(0, reasons.length, "المدخل يحتاج تحققاً إضافياً من مصدره أو بروتوكوله.");
+    score = 61;
+    reasons.splice(0, reasons.length, "Unencrypted protocol or short/incomplete target requires extra review.");
   }
 
   return {
@@ -80,33 +70,126 @@ function buildLocalPreviewScan(target: string, targetType: "url" | "wallet"): Th
 
 export default function HomePage() {
   const [user, setUser] = useState<PiAuthenticatedUser | null>(null);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("scanner");
+  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [lang, setLang] = useState<LangMode>("ar");
+  const [section, setSection] = useState<NavSection>("scanner");
 
-  // حالة فحص التهديدات
-  const [targetInput, setTargetInput] = useState("");
+  // فحص التهديدات
   const [targetType, setTargetType] = useState<"url" | "wallet">("url");
+  const [targetInput, setTargetInput] = useState("");
   const [scanning, setScanning] = useState(false);
   const [scanResult, setScanResult] = useState<ThreatScanResult | null>(null);
-  const [scanNote, setScanNote] = useState<string | null>(null);
+  const [scanStatus, setScanStatus] = useState<string | null>(null);
 
-  // حالة تنبيهات Memo
+  // تنبيهات Memo
   const [memos] = useState<MemoAlertItem[]>(SAMPLE_MEMOS);
-  const [onlySuspiciousMemos, setOnlySuspiciousMemos] = useState(true);
+  const [onlySuspicious, setOnlySuspicious] = useState(true);
 
-  // حالة بلاغات الأدلة
+  // بلاغات الأدلة
   const [suspectTarget, setSuspectTarget] = useState("");
   const [incidentDate, setIncidentDate] = useState("2026-12-08");
   const [txHash, setTxHash] = useState("");
   const [summary, setSummary] = useState("");
   const [reports, setReports] = useState<TheftEvidenceReport[]>([]);
-  const [reportFeedback, setReportFeedback] = useState<string | null>(null);
+  const [reportMsg, setReportMsg] = useState<string | null>(null);
 
-  async function handleScanSubmit(e: React.FormEvent) {
+  // الإعدادات
+  const [autoStrictWarning, setAutoStrictWarning] = useState(true);
+  const [showPreviewBadges, setShowPreviewBadges] = useState(true);
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState<string | null>(null);
+
+  // تواصل معنا
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [contactTopic, setContactTopic] = useState("security-feedback");
+  const [contactMessage, setContactMessage] = useState("");
+  const [contactSentMsg, setContactSentMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      const savedTheme = window.localStorage.getItem("trustmesh_theme") as ThemeMode | null;
+      const savedLang = window.localStorage.getItem("trustmesh_lang") as LangMode | null;
+      if (savedTheme === "dark" || savedTheme === "light") setTheme(savedTheme);
+      if (savedLang === "ar" || savedLang === "en") setLang(savedLang);
+    } catch {
+      // تجاهل أخطاء التخزين المحلي
+    }
+  }, []);
+
+  function toggleTheme() {
+    const next: ThemeMode = theme === "dark" ? "light" : "dark";
+    setTheme(next);
+    try {
+      window.localStorage.setItem("trustmesh_theme", next);
+    } catch {
+      // تجاهل
+    }
+  }
+
+  function toggleLang() {
+    const next: LangMode = lang === "ar" ? "en" : "ar";
+    setLang(next);
+    try {
+      window.localStorage.setItem("trustmesh_lang", next);
+    } catch {
+      // تجاهل
+    }
+  }
+
+  const isDark = theme === "dark";
+  const isAr = lang === "ar";
+
+  const palette = {
+    pageBg: isDark ? "#070b14" : "#f3f6fb",
+    cardBg: isDark ? "#0f172a" : "#ffffff",
+    cardSoft: isDark ? "#131f38" : "#f8fafc",
+    border: isDark ? "#1e293b" : "#e2e8f0",
+    text: isDark ? "#f8fafc" : "#0f172a",
+    muted: isDark ? "#94a3b8" : "#475569",
+    accent: isDark ? "#38bdf8" : "#2563eb",
+    accentBg: isDark ? "rgba(56, 189, 248, 0.14)" : "#eff6ff",
+    heroGrad: isDark
+      ? "linear-gradient(135deg, #0f172a 0%, #172554 55%, #0f172a 100%)"
+      : "linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #2563eb 100%)",
+  };
+
+  const t = {
+    brandSub: "TRUSTMESH PI SECURITY • MOBILE READY",
+    title: isAr
+      ? "منصة TrustMesh لحماية معاملات Pi وفحص التهديدات"
+      : "TrustMesh Pi Transaction Shield & Threat Intelligence",
+    subtitle: isAr
+      ? "مصممة للعمل بسلاسة داخل Pi Browser على الموبايل — لا يُطلب أي Passphrase أبدًا."
+      : "Built for smooth mobile use inside Pi Browser — never enter your Passphrase.",
+    darkBtn: isAr ? (isDark ? "الوضع النهاري" : "الوضع الليلي") : isDark ? "Light Mode" : "Dark Mode",
+    langBtn: isAr ? "English" : "العربية",
+    nav: {
+      scanner: isAr ? "فحص التهديدات" : "Threat Scanner",
+      memos: isAr ? "تنبيهات Memo" : "Memo Alerts",
+      reports: isAr ? "بلاغ الأدلة" : "Evidence Report",
+      settings: isAr ? "الإعدادات" : "Settings",
+      privacy: isAr ? "الخصوصية" : "Privacy",
+      contact: isAr ? "تواصل معنا" : "Contact Us",
+    },
+  };
+
+  const inputStyle: React.CSSProperties = {
+    width: "100%",
+    minWidth: 0,
+    boxSizing: "border-box",
+    padding: "12px 14px",
+    borderRadius: "11px",
+    border: `1px solid ${palette.border}`,
+    backgroundColor: palette.cardSoft,
+    color: palette.text,
+    fontSize: "15px",
+  };
+
+  async function handleScan(e: React.FormEvent) {
     e.preventDefault();
     if (!targetInput.trim()) return;
-
     setScanning(true);
-    setScanNote(null);
+    setScanStatus(null);
 
     try {
       const res = await fetch("/api/scan", {
@@ -114,174 +197,332 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target: targetInput.trim(), targetType }),
       });
-
       if (res.ok) {
         const data = (await res.json()) as ThreatScanResult;
         setScanResult(data);
-        setScanNote("تم الفحص عبر نقطة النهاية /api/scan.");
+        setScanStatus(isAr ? "تم الفحص عبر /api/scan" : "Scanned via /api/scan");
+        setScanning(false);
         return;
       }
     } catch {
-      // fallback للمعاينة المحلية قبل ربط الـ API
-    } finally {
-      setScanning(false);
+      // fallback محلي أثناء مرحلة تجهيز الواجهة
     }
 
-    const preview = buildLocalPreviewScan(targetInput, targetType);
-    setScanResult(preview);
-    setScanNote("معاينة فحص محلية (سيتم ربطها بـ /api/scan في الخطوة المخصصة للربط).");
+    const result = evaluateLocalThreat(targetInput, targetType);
+    setScanResult(result);
+    setScanStatus(
+      isAr
+        ? "وضع معاينة تفاعلي (سيتم ربطه بالمحرك الخلفي في مرحلة الربط)"
+        : "Interactive preview mode (backend API wiring comes in the integration step)"
+    );
+    setScanning(false);
   }
 
-  function handleAddReport(e: React.FormEvent) {
+  function handleSaveReport(e: React.FormEvent) {
     e.preventDefault();
     if (!suspectTarget.trim() || !summary.trim()) {
-      setReportFeedback("يرجى إدخال المحفظة أو الرابط المشتبه به وملخص الحادثة.");
+      setReportMsg(
+        isAr ? "يرجى إدخال الهدف المشتبه به وملخص الواقعة." : "Please enter suspect target and summary."
+      );
       return;
     }
-
-    const newReport: TheftEvidenceReport = {
+    const created: TheftEvidenceReport = {
       reportId: `TM-${Date.now().toString().slice(-6)}`,
       reporterUsername: user?.username || "guest_preview",
-      reporterUid: user?.uid || "preview-uid",
+      reporterUid: user?.uid || "preview-session",
       incidentDate,
       suspectWalletOrUrl: suspectTarget.trim(),
       txHash: txHash.trim() || undefined,
       summary: summary.trim(),
-      createdAt: new Date().toLocaleString("ar-EG"),
+      createdAt: new Date().toLocaleString(isAr ? "ar-EG" : "en-US"),
     };
-
-    setReports((prev) => [newReport, ...prev]);
+    setReports((prev) => [created, ...prev]);
     setSuspectTarget("");
     setTxHash("");
     setSummary("");
-    setReportFeedback(`تم تسجيل البلاغ رقم ${newReport.reportId} داخل الجلسة الحالية.`);
+    setReportMsg(
+      isAr ? `تم تسجيل البلاغ ${created.reportId} بنجاح.` : `Report ${created.reportId} recorded in session.`
+    );
   }
 
-  const visibleMemos = onlySuspiciousMemos
-    ? memos.filter((item) => Boolean(item.suspiciousReason))
-    : memos;
+  function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSettingsSavedMsg(
+      isAr ? "تم حفظ تفضيلات الواجهة بنجاح." : "Workspace preferences updated."
+    );
+  }
+
+  function handleContactSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!contactName.trim() || !contactMessage.trim()) {
+      setContactSentMsg(
+        isAr ? "يرجى كتابة الاسم والرسالة قبل الإرسال." : "Please provide your name and message."
+      );
+      return;
+    }
+    setContactSentMsg(
+      isAr
+        ? "تم تسجيل رسالتك في نموذج التواصل بنجاح — سنربط الإرسال الخلفي في خطوة الربط."
+        : "Message logged in workspace form — backend dispatch will be wired during integration."
+    );
+    setContactMessage("");
+  }
+
+  function getRiskPill(level: RiskLevel) {
+    if (level === "safe") {
+      return { bg: "rgba(16, 185, 129, 0.16)", fg: isDark ? "#34d399" : "#047857", label: isAr ? "آمن" : "SAFE" };
+    }
+    if (level === "suspicious") {
+      return { bg: "rgba(245, 158, 11, 0.18)", fg: isDark ? "#fbbf24" : "#b45309", label: isAr ? "مريب" : "SUSPICIOUS" };
+    }
+    if (level === "malicious") {
+      return { bg: "rgba(239, 68, 68, 0.18)", fg: isDark ? "#f87171" : "#b91c1c", label: isAr ? "خطير" : "MALICIOUS" };
+    }
+    return { bg: "rgba(148, 163, 184, 0.18)", fg: palette.muted, label: isAr ? "غير معروف" : "UNKNOWN" };
+  }
+
+  const displayedMemos = onlySuspicious ? memos.filter((m) => Boolean(m.suspiciousReason)) : memos;
 
   return (
     <div
-      dir="rtl"
+      dir={isAr ? "rtl" : "ltr"}
       style={{
         minHeight: "100vh",
-        backgroundColor: "#f8fafc",
-        color: "#0f172a",
-        fontFamily: "system-ui, -apple-system, sans-serif",
-        padding: "24px 16px 48px",
+        width: "100%",
+        overflowX: "clip",
+        backgroundColor: palette.pageBg,
+        color: palette.text,
+        fontFamily: "system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif",
+        padding: "16px 12px 56px",
+        boxSizing: "border-box",
+        transition: "background-color 0.2s ease, color 0.2s ease",
       }}
     >
-      <div style={{ maxWidth: "920px", margin: "0 auto", display: "grid", gap: "18px" }}>
-        {/* رأس التطبيق */}
-        <header
+      <div style={{ maxWidth: "1080px", width: "100%", margin: "0 auto", display: "grid", gap: "14px", minWidth: 0 }}>
+        {/* شريط التحكم العلوي: الوضع الليلي + اللغة */}
+        <div
           style={{
-            backgroundColor: "#0f172a",
-            color: "#ffffff",
-            borderRadius: "14px",
-            padding: "20px 22px",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             flexWrap: "wrap",
-            gap: "12px",
+            gap: "8px",
           }}
         >
-          <div>
-            <div style={{ fontSize: "12px", color: "#93c5fd", fontWeight: 700 }}>
-              TRUSTMESH SECURITY WORKSPACE • PREVIEW
-            </div>
-            <h1 style={{ margin: "4px 0 0", fontSize: "22px", fontWeight: 800 }}>
-              منصة TrustMesh لفحص التهديدات وحماية معاملات Pi
-            </h1>
-            <p style={{ margin: "6px 0 0", fontSize: "13px", color: "#cbd5e1" }}>
-              لا يُطلب أي Passphrase أبدًا — احتفظ بمفاتيحك خارج الجهاز وأغلق الجلسة عند الانتهاء.
-            </p>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: palette.muted }}>
+            <span
+              style={{
+                width: "8px",
+                height: "8px",
+                borderRadius: "999px",
+                backgroundColor: "#10b981",
+                display: "inline-block",
+                flexShrink: 0,
+              }}
+            />
+            <span>{isAr ? "متوافق مع Pi Browser والموبايل" : "Optimized for Pi Browser & Mobile"}</span>
           </div>
-          <span
-            style={{
-              fontSize: "12px",
-              padding: "6px 10px",
-              borderRadius: "999px",
-              backgroundColor: "rgba(255,255,255,0.12)",
-              color: "#e2e8f0",
-            }}
-          >
-            Next.js App Router
-          </span>
-        </header>
 
-        {/* بوابة المصادقة */}
-        <PiAuthGate user={user} onUserChange={setUser} />
+          <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              style={{
+                minHeight: "40px",
+                padding: "8px 14px",
+                borderRadius: "999px",
+                border: `1px solid ${palette.border}`,
+                backgroundColor: palette.cardBg,
+                color: palette.text,
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {t.darkBtn}
+            </button>
+            <button
+              type="button"
+              onClick={toggleLang}
+              style={{
+                minHeight: "40px",
+                padding: "8px 14px",
+                borderRadius: "999px",
+                border: `1px solid ${palette.border}`,
+                backgroundColor: palette.cardBg,
+                color: palette.text,
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {t.langBtn}
+            </button>
+          </div>
+        </div>
 
-        {/* شريط التبويبات */}
-        <nav style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-          {(
-            [
-              { id: "scanner", label: "1. فحص الروابط والمحافظ" },
-              { id: "memos", label: "2. تنبيهات Memo المشبوهة" },
-              { id: "reports", label: "3. تسجيل بلاغ أدلة" },
-            ] as const
-          ).map((tab) => {
-            const active = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setActiveTab(tab.id)}
+        {/* الهيرو البريميم */}
+        <header
+          style={{
+            background: palette.heroGrad,
+            color: "#ffffff",
+            borderRadius: "18px",
+            padding: "20px",
+            border: "1px solid rgba(255,255,255,0.12)",
+            boxShadow: isDark
+              ? "0 18px 40px rgba(0, 0, 0, 0.45)"
+              : "0 14px 32px rgba(15, 23, 42, 0.12)",
+            display: "grid",
+            gap: "14px",
+            minWidth: 0,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px", flexWrap: "wrap" }}>
+            <div style={{ maxWidth: "740px", minWidth: 0 }}>
+              <div
                 style={{
-                  padding: "10px 16px",
-                  borderRadius: "10px",
-                  border: active ? "1px solid #1d4ed8" : "1px solid #cbd5e1",
-                  backgroundColor: active ? "#2563eb" : "#ffffff",
-                  color: active ? "#ffffff" : "#1e293b",
+                  fontSize: "11px",
+                  letterSpacing: "0.06em",
                   fontWeight: 700,
-                  fontSize: "14px",
-                  cursor: "pointer",
+                  color: "#7dd3fc",
+                  textTransform: "uppercase",
                 }}
               >
-                {tab.label}
+                {t.brandSub}
+              </div>
+              <h1 style={{ margin: "6px 0 6px", fontSize: "22px", fontWeight: 800, lineHeight: 1.3 }}>
+                {t.title}
+              </h1>
+              <p style={{ margin: 0, fontSize: "13px", color: "#cbd5e1", lineHeight: 1.6 }}>
+                {t.subtitle}
+              </p>
+            </div>
+
+            <div
+              style={{
+                padding: "7px 12px",
+                borderRadius: "10px",
+                backgroundColor: "rgba(255,255,255,0.12)",
+                border: "1px solid rgba(255,255,255,0.16)",
+                fontSize: "12px",
+                fontWeight: 600,
+              }}
+            >
+              Zero-Passphrase
+            </div>
+          </div>
+
+          {/* بطاقات ملخص سريعة */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
+              gap: "10px",
+            }}
+          >
+            <div style={{ backgroundColor: "rgba(15, 23, 42, 0.45)", borderRadius: "12px", padding: "11px 13px", border: "1px solid rgba(255,255,255,0.1)", minWidth: 0 }}>
+              <div style={{ fontSize: "11px", color: "#94a3b8" }}>{isAr ? "حالة الهوية" : "Identity Status"}</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, marginTop: "3px", overflowWrap: "anywhere" }}>
+                {user ? `@${user.username}` : isAr ? "وضع استعراض" : "Preview Mode"}
+              </div>
+            </div>
+            <div style={{ backgroundColor: "rgba(15, 23, 42, 0.45)", borderRadius: "12px", padding: "11px 13px", border: "1px solid rgba(255,255,255,0.1)", minWidth: 0 }}>
+              <div style={{ fontSize: "11px", color: "#94a3b8" }}>{isAr ? "تنبيهات Memo" : "Memo Alerts"}</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, marginTop: "3px" }}>
+                {memos.filter((m) => Boolean(m.suspiciousReason)).length} {isAr ? "تنبيه" : "Alerts"}
+              </div>
+            </div>
+            <div style={{ backgroundColor: "rgba(15, 23, 42, 0.45)", borderRadius: "12px", padding: "11px 13px", border: "1px solid rgba(255,255,255,0.1)", minWidth: 0 }}>
+              <div style={{ fontSize: "11px", color: "#94a3b8" }}>{isAr ? "بلاغات الجلسة" : "Session Reports"}</div>
+              <div style={{ fontSize: "14px", fontWeight: 700, marginTop: "3px" }}>
+                {reports.length} {isAr ? "بلاغ" : "Reports"}
+              </div>
+            </div>
+          </div>
+        </header>
+
+        {/* بوابة مصادقة Pi */}
+        <PiAuthGate user={user} onUserChange={setUser} />
+
+        {/* شريط التنقل الرئيسي — مناسب للمس على الموبايل */}
+        <nav
+          aria-label="Primary sections"
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fit, minmax(145px, 1fr))",
+            gap: "8px",
+            backgroundColor: palette.cardBg,
+            padding: "10px",
+            borderRadius: "16px",
+            border: `1px solid ${palette.border}`,
+          }}
+        >
+          {(Object.keys(t.nav) as NavSection[]).map((key) => {
+            const active = section === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setSection(key)}
+                style={{
+                  minHeight: "44px",
+                  padding: "10px 12px",
+                  borderRadius: "11px",
+                  border: active ? `1px solid ${palette.accent}` : `1px solid ${palette.border}`,
+                  backgroundColor: active ? palette.accentBg : palette.cardSoft,
+                  color: active ? palette.accent : palette.text,
+                  fontWeight: active ? 700 : 600,
+                  fontSize: "13px",
+                  cursor: "pointer",
+                  textAlign: "center",
+                }}
+              >
+                {t.nav[key]}
               </button>
             );
           })}
         </nav>
 
-        {/* التبويب الأول: فحص التهديدات */}
-        {activeTab === "scanner" && (
+        {/* 1. فحص التهديدات */}
+        {section === "scanner" && (
           <section
             style={{
-              backgroundColor: "#ffffff",
-              border: "1px solid #e2e8f0",
-              borderRadius: "14px",
-              padding: "20px",
+              backgroundColor: palette.cardBg,
+              border: `1px solid ${palette.border}`,
+              borderRadius: "16px",
+              padding: "18px",
               display: "grid",
-              gap: "16px",
+              gap: "14px",
+              minWidth: 0,
             }}
           >
             <div>
-              <h2 style={{ margin: 0, fontSize: "18px" }}>فحص رابط أو عنوان محفظة</h2>
-              <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-                أدخل الرابط أو المحفظة لاختبار واجهة الفحص وعرض مؤشر الخطورة والأسباب.
+              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
+                {isAr ? "فحص الروابط وعناوين المحافظ" : "URL & Wallet Risk Scanner"}
+              </h2>
+              <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted, lineHeight: 1.5 }}>
+                {isAr
+                  ? "تحقق من الرابط أو المحفظة قبل التفاعل أو إرسال أي معاملة."
+                  : "Inspect a link or wallet address before interacting or signing a transaction."}
               </p>
             </div>
 
             <form
-              onSubmit={handleScanSubmit}
-              style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}
+              onSubmit={handleScan}
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                gap: "10px",
+                alignItems: "stretch",
+              }}
             >
               <select
                 value={targetType}
                 onChange={(e) => setTargetType(e.target.value as "url" | "wallet")}
-                style={{
-                  padding: "10px 12px",
-                  borderRadius: "8px",
-                  border: "1px solid #cbd5e1",
-                  backgroundColor: "#ffffff",
-                  fontSize: "14px",
-                }}
+                style={inputStyle}
               >
-                <option value="url">رابط (URL)</option>
-                <option value="wallet">محفظة (Wallet)</option>
+                <option value="url">{isAr ? "نوع الفحص: رابط (URL)" : "Type: URL"}</option>
+                <option value="wallet">{isAr ? "نوع الفحص: محفظة (Wallet)" : "Type: Wallet"}</option>
               </select>
 
               <input
@@ -289,76 +530,85 @@ export default function HomePage() {
                 value={targetInput}
                 onChange={(e) => setTargetInput(e.target.value)}
                 placeholder={
-                  targetType === "url"
-                    ? "مثال: https://example-claim.test"
-                    : "مثال: GCK7...49PQ"
+                  isAr
+                    ? targetType === "url"
+                      ? "مثال: https://claim-pi.example"
+                      : "مثال: GCK7...49PQ"
+                    : targetType === "url"
+                      ? "e.g. https://claim-pi.example"
+                      : "e.g. GCK7...49PQ"
                 }
-                style={{
-                  flex: "1 1 280px",
-                  padding: "10px 12px",
-                  borderRadius: "8px",
-                  border: "1px solid #cbd5e1",
-                  fontSize: "14px",
-                }}
+                style={inputStyle}
               />
 
               <button
                 type="submit"
                 disabled={scanning}
                 style={{
-                  padding: "10px 18px",
-                  borderRadius: "8px",
+                  minHeight: "46px",
+                  padding: "12px 18px",
+                  borderRadius: "11px",
                   border: "none",
-                  backgroundColor: "#0f172a",
+                  backgroundColor: palette.accent,
                   color: "#ffffff",
                   fontWeight: 700,
+                  fontSize: "14px",
                   cursor: scanning ? "not-allowed" : "pointer",
                 }}
               >
-                {scanning ? "جاري الفحص..." : "فحص الآن"}
+                {scanning
+                  ? isAr
+                    ? "جاري الفحص..."
+                    : "Scanning..."
+                  : isAr
+                    ? "بدء الفحص"
+                    : "Run Scan"}
               </button>
             </form>
 
-            {scanNote && (
-              <div style={{ fontSize: "12px", color: "#475569" }}>{scanNote}</div>
+            {showPreviewBadges && scanStatus && (
+              <div style={{ fontSize: "12px", color: palette.muted, overflowWrap: "anywhere" }}>{scanStatus}</div>
             )}
 
             {scanResult && (
               <div
                 style={{
-                  border: "1px solid #e2e8f0",
-                  borderRadius: "12px",
+                  backgroundColor: palette.cardSoft,
+                  border: `1px solid ${palette.border}`,
+                  borderRadius: "14px",
                   padding: "16px",
-                  backgroundColor: "#f8fafc",
                   display: "grid",
                   gap: "10px",
+                  minWidth: 0,
                 }}
               >
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    flexWrap: "wrap",
-                    gap: "8px",
-                  }}
-                >
-                  <strong style={{ fontSize: "15px" }}>{scanResult.target}</strong>
-                  <span
-                    style={{
-                      ...getRiskBadgeStyle(scanResult.riskLevel),
-                      padding: "4px 10px",
-                      borderRadius: "999px",
-                      fontSize: "12px",
-                      fontWeight: 700,
-                    }}
-                  >
-                    {scanResult.riskLevel.toUpperCase()} • درجة الخطورة: {scanResult.score}/100
-                  </span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                  <div style={{ fontWeight: 700, fontSize: "14px", overflowWrap: "anywhere" }}>
+                    {scanResult.target}
+                  </div>
+                  {(() => {
+                    const badge = getRiskPill(scanResult.riskLevel);
+                    return (
+                      <span
+                        style={{
+                          backgroundColor: badge.bg,
+                          color: badge.fg,
+                          padding: "5px 12px",
+                          borderRadius: "999px",
+                          fontSize: "12px",
+                          fontWeight: 800,
+                        }}
+                      >
+                        {badge.label} • {scanResult.score}/100
+                      </span>
+                    );
+                  })()}
                 </div>
-                <ul style={{ margin: 0, paddingRight: "18px", fontSize: "13px", color: "#334155" }}>
-                  {scanResult.reasons.map((r, idx) => (
-                    <li key={idx}>{r}</li>
+                <ul style={{ margin: 0, paddingInlineStart: "18px", fontSize: "13px", color: palette.muted, lineHeight: 1.7 }}>
+                  {scanResult.reasons.map((reason, i) => (
+                    <li key={i} style={{ overflowWrap: "anywhere" }}>
+                      {reason}
+                    </li>
                   ))}
                 </ul>
               </div>
@@ -366,75 +616,67 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* التبويب الثاني: تنبيهات Memo */}
-        {activeTab === "memos" && (
+        {/* 2. تنبيهات Memo */}
+        {section === "memos" && (
           <section
             style={{
-              backgroundColor: "#ffffff",
-              border: "1px solid #e2e8f0",
-              borderRadius: "14px",
-              padding: "20px",
+              backgroundColor: palette.cardBg,
+              border: `1px solid ${palette.border}`,
+              borderRadius: "16px",
+              padding: "18px",
               display: "grid",
               gap: "14px",
+              minWidth: 0,
             }}
           >
-            <div
-              style={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: "10px",
-              }}
-            >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
               <div>
-                <h2 style={{ margin: 0, fontSize: "18px" }}>مراقبة تنبيهات Memo</h2>
-                <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-                  عرض المعاملات التي تحتوي على روابط أو رسائل Memo تحتاج انتباهاً.
+                <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
+                  {isAr ? "مراقبة تنبيهات Memo" : "Memo Anomaly Monitor"}
+                </h2>
+                <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted }}>
+                  {isAr
+                    ? "رصد الروابط أو العبارات المشبوهة داخل حقل Memo للمعاملات."
+                    : "Detect suspicious links or prompts inside transaction memos."}
                 </p>
               </div>
-              <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "13px", minHeight: "36px", cursor: "pointer" }}>
                 <input
                   type="checkbox"
-                  checked={onlySuspiciousMemos}
-                  onChange={(e) => setOnlySuspiciousMemos(e.target.checked)}
+                  checked={onlySuspicious}
+                  onChange={(e) => setOnlySuspicious(e.target.checked)}
                 />
-                إظهار المشبوه فقط
+                {isAr ? "المشبوهة فقط" : "Suspicious only"}
               </label>
             </div>
 
             <div style={{ display: "grid", gap: "10px" }}>
-              {visibleMemos.map((item) => (
+              {displayedMemos.map((item) => (
                 <div
                   key={item.txId}
                   style={{
-                    border: "1px solid #e2e8f0",
-                    borderRadius: "10px",
+                    backgroundColor: palette.cardSoft,
+                    border: `1px solid ${item.suspiciousReason ? "rgba(245, 158, 11, 0.45)" : palette.border}`,
+                    borderRadius: "13px",
                     padding: "14px",
-                    backgroundColor: item.suspiciousReason ? "#fffbeb" : "#ffffff",
                     display: "grid",
                     gap: "6px",
+                    minWidth: 0,
                   }}
                 >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      fontSize: "13px",
-                      fontWeight: 700,
-                    }}
-                  >
-                    <span>
-                      معاملة: {item.txId} • {item.amount}
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13px", fontWeight: 700, flexWrap: "wrap", gap: "6px" }}>
+                    <span style={{ overflowWrap: "anywhere" }}>
+                      {item.txId} • {item.amount}
                     </span>
-                    <span style={{ color: "#64748b", fontWeight: 500 }}>{item.createdAt}</span>
+                    <span style={{ color: palette.muted, fontWeight: 500 }}>{item.createdAt}</span>
                   </div>
-                  <div style={{ fontSize: "13px", color: "#334155" }}>
-                    المرسل: <code>{item.fromAccount}</code> | Memo: <code>{item.memo || "—"}</code>
+                  <div style={{ fontSize: "13px", color: palette.muted, overflowWrap: "anywhere" }}>
+                    {isAr ? "الحساب" : "From"}: <code>{item.fromAccount}</code> • Memo:{" "}
+                    <code>{item.memo || "—"}</code>
                   </div>
                   {item.suspiciousReason && (
-                    <div style={{ fontSize: "13px", color: "#92400e", fontWeight: 600 }}>
-                      تنبيه: {item.suspiciousReason}
+                    <div style={{ fontSize: "13px", color: isDark ? "#fbbf24" : "#b45309", fontWeight: 600, overflowWrap: "anywhere" }}>
+                      {item.suspiciousReason}
                     </div>
                   )}
                 </div>
@@ -443,46 +685,51 @@ export default function HomePage() {
           </section>
         )}
 
-        {/* التبويب الثالث: بلاغات الأدلة */}
-        {activeTab === "reports" && (
+        {/* 3. تسجيل بلاغ أدلة */}
+        {section === "reports" && (
           <section
             style={{
-              backgroundColor: "#ffffff",
-              border: "1px solid #e2e8f0",
-              borderRadius: "14px",
-              padding: "20px",
+              backgroundColor: palette.cardBg,
+              border: `1px solid ${palette.border}`,
+              borderRadius: "16px",
+              padding: "18px",
               display: "grid",
-              gap: "16px",
+              gap: "14px",
+              minWidth: 0,
             }}
           >
             <div>
-              <h2 style={{ margin: 0, fontSize: "18px" }}>تسجيل بلاغ أدلة</h2>
-              <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#64748b" }}>
-                توثيق بيانات الحادثة أو المحفظة/الرابط المشتبه به لمراجعتها وتصديرها لاحقاً.
+              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
+                {isAr ? "تسجيل بلاغ أدلة" : "Incident & Evidence Log"}
+              </h2>
+              <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted }}>
+                {isAr
+                  ? "توثيق بيانات المحفظة أو الرابط المشتبه به وتفاصيل الواقعة."
+                  : "Record suspect wallet/URL evidence and incident details."}
               </p>
             </div>
 
-            <form onSubmit={handleAddReport} style={{ display: "grid", gap: "12px" }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
+            <form onSubmit={handleSaveReport} style={{ display: "grid", gap: "10px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px" }}>
                 <input
                   type="text"
                   value={suspectTarget}
                   onChange={(e) => setSuspectTarget(e.target.value)}
-                  placeholder="المحفظة أو الرابط المشتبه به *"
-                  style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                  placeholder={isAr ? "المحفظة أو الرابط المشتبه به *" : "Suspect wallet or URL *"}
+                  style={inputStyle}
                 />
                 <input
                   type="date"
                   value={incidentDate}
                   onChange={(e) => setIncidentDate(e.target.value)}
-                  style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                  style={inputStyle}
                 />
                 <input
                   type="text"
                   value={txHash}
                   onChange={(e) => setTxHash(e.target.value)}
-                  placeholder="رقم المعاملة / Tx Hash (اختياري)"
-                  style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                  placeholder={isAr ? "رقم المعاملة / Tx Hash (اختياري)" : "Transaction hash (optional)"}
+                  style={inputStyle}
                 />
               </div>
 
@@ -490,31 +737,32 @@ export default function HomePage() {
                 rows={3}
                 value={summary}
                 onChange={(e) => setSummary(e.target.value)}
-                placeholder="اكتب ملخصاً واضحاً لما حدث *"
-                style={{ padding: "10px 12px", borderRadius: "8px", border: "1px solid #cbd5e1" }}
+                placeholder={isAr ? "اكتب ملخصاً دقيقاً للواقعة *" : "Describe the incident clearly *"}
+                style={inputStyle}
               />
 
-              <div>
-                <button
-                  type="submit"
-                  style={{
-                    padding: "10px 18px",
-                    borderRadius: "8px",
-                    border: "none",
-                    backgroundColor: "#2563eb",
-                    color: "#ffffff",
-                    fontWeight: 700,
-                    cursor: "pointer",
-                  }}
-                >
-                  حفظ البلاغ في الجلسة
-                </button>
-              </div>
+              <button
+                type="submit"
+                style={{
+                  minHeight: "46px",
+                  width: "100%",
+                  padding: "11px 20px",
+                  borderRadius: "11px",
+                  border: "none",
+                  backgroundColor: palette.accent,
+                  color: "#ffffff",
+                  fontWeight: 700,
+                  fontSize: "14px",
+                  cursor: "pointer",
+                }}
+              >
+                {isAr ? "حفظ البلاغ" : "Save Evidence Report"}
+              </button>
             </form>
 
-            {reportFeedback && (
-              <div style={{ fontSize: "13px", color: "#047857", fontWeight: 600 }}>
-                {reportFeedback}
+            {reportMsg && (
+              <div style={{ fontSize: "13px", fontWeight: 600, color: isDark ? "#34d399" : "#047857", overflowWrap: "anywhere" }}>
+                {reportMsg}
               </div>
             )}
 
@@ -524,24 +772,311 @@ export default function HomePage() {
                   <div
                     key={rep.reportId}
                     style={{
-                      border: "1px solid #e2e8f0",
-                      borderRadius: "10px",
-                      padding: "12px 14px",
-                      backgroundColor: "#f8fafc",
+                      backgroundColor: palette.cardSoft,
+                      border: `1px solid ${palette.border}`,
+                      borderRadius: "12px",
+                      padding: "13px",
                       fontSize: "13px",
+                      minWidth: 0,
                     }}
                   >
-                    <strong>
+                    <strong style={{ overflowWrap: "anywhere" }}>
                       {rep.reportId} • {rep.suspectWalletOrUrl}
                     </strong>{" "}
-                    <span style={{ color: "#64748b" }}>({rep.incidentDate})</span>
-                    <div style={{ marginTop: "4px", color: "#334155" }}>{rep.summary}</div>
+                    <span style={{ color: palette.muted }}>({rep.incidentDate})</span>
+                    <div style={{ marginTop: "6px", color: palette.text, overflowWrap: "anywhere" }}>{rep.summary}</div>
                   </div>
                 ))}
               </div>
             )}
           </section>
         )}
+
+        {/* 4. الإعدادات */}
+        {section === "settings" && (
+          <section
+            style={{
+              backgroundColor: palette.cardBg,
+              border: `1px solid ${palette.border}`,
+              borderRadius: "16px",
+              padding: "18px",
+              display: "grid",
+              gap: "14px",
+              minWidth: 0,
+            }}
+          >
+            <div>
+              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
+                {isAr ? "إعدادات المنصة والتفضيلات" : "Workspace Settings"}
+              </h2>
+              <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted }}>
+                {isAr
+                  ? "تحكم في المظهر واللغة ومستوى التنبيهات."
+                  : "Customize appearance, language, and alert preferences."}
+              </p>
+            </div>
+
+            <form onSubmit={handleSaveSettings} style={{ display: "grid", gap: "12px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "10px" }}>
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  style={{
+                    minHeight: "42px",
+                    padding: "10px 14px",
+                    borderRadius: "10px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.cardSoft,
+                    color: palette.text,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {t.darkBtn}
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleLang}
+                  style={{
+                    minHeight: "42px",
+                    padding: "10px 14px",
+                    borderRadius: "10px",
+                    border: `1px solid ${palette.border}`,
+                    backgroundColor: palette.cardSoft,
+                    color: palette.text,
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  {t.langBtn}
+                </button>
+              </div>
+
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", fontSize: "14px", lineHeight: 1.5, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={autoStrictWarning}
+                  onChange={(e) => setAutoStrictWarning(e.target.checked)}
+                  style={{ marginTop: "3px", flexShrink: 0 }}
+                />
+                <span>
+                  {isAr
+                    ? "تفعيل التحذير الصارم عند رصد كلمات احتيال أو روابط غير مشفرة"
+                    : "Enable strict warning on high-risk phishing keywords or plain HTTP links"}
+                </span>
+              </label>
+
+              <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", fontSize: "14px", lineHeight: 1.5, cursor: "pointer" }}>
+                <input
+                  type="checkbox"
+                  checked={showPreviewBadges}
+                  onChange={(e) => setShowPreviewBadges(e.target.checked)}
+                  style={{ marginTop: "3px", flexShrink: 0 }}
+                />
+                <span>
+                  {isAr
+                    ? "إظهار ملاحظات حالة الفحص والمصدر أسفل النتائج"
+                    : "Show scan source & mode notes beneath results"}
+                </span>
+              </label>
+
+              <button
+                type="submit"
+                style={{
+                  minHeight: "46px",
+                  width: "100%",
+                  padding: "10px 18px",
+                  borderRadius: "11px",
+                  border: "none",
+                  backgroundColor: palette.accent,
+                  color: "#ffffff",
+                  fontWeight: 700,
+                  fontSize: "14px",
+                  cursor: "pointer",
+                }}
+              >
+                {isAr ? "حفظ الإعدادات" : "Save Settings"}
+              </button>
+            </form>
+
+            {settingsSavedMsg && (
+              <div style={{ fontSize: "13px", fontWeight: 600, color: isDark ? "#34d399" : "#047857" }}>
+                {settingsSavedMsg}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* 5. الخصوصية */}
+        {section === "privacy" && (
+          <section
+            style={{
+              backgroundColor: palette.cardBg,
+              border: `1px solid ${palette.border}`,
+              borderRadius: "16px",
+              padding: "18px",
+              display: "grid",
+              gap: "12px",
+              minWidth: 0,
+            }}
+          >
+            <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
+              {isAr ? "سياسة الخصوصية والأمان" : "Privacy & Security Policy"}
+            </h2>
+            <ul style={{ margin: 0, paddingInlineStart: "18px", fontSize: "14px", color: palette.muted, lineHeight: 1.75 }}>
+              <li>
+                {isAr
+                  ? "لا يطلب TrustMesh أي Passphrase أو مفاتيح خاصة بأي شكل من الأشكال."
+                  : "TrustMesh never asks for your Passphrase or private keys under any circumstances."}
+              </li>
+              <li>
+                {isAr
+                  ? "تتم مصادقة Pi عبر Pi Browser وصلاحية username فقط مع التحقق الخادمي."
+                  : "Pi authentication uses Pi Browser with username scope and server-side verification."}
+              </li>
+              <li>
+                {isAr
+                  ? "تفضيلات المظهر واللغة تُحفظ محلياً في المتصفح ويمكنك مسح بيانات الجلسة أو تسجيل الخروج في أي وقت."
+                  : "Theme and language choices stay in browser storage; clear session data or sign out anytime."}
+              </li>
+              <li>
+                {isAr
+                  ? "نتائج الفحص التلقائية أداة مساعدة لتقليل المخاطر ولا تغني عن التحقق الشخصي."
+                  : "Automated risk indicators assist decision-making and do not replace personal due diligence."}
+              </li>
+            </ul>
+          </section>
+        )}
+
+        {/* 6. تواصل معنا */}
+        {section === "contact" && (
+          <section
+            style={{
+              backgroundColor: palette.cardBg,
+              border: `1px solid ${palette.border}`,
+              borderRadius: "16px",
+              padding: "18px",
+              display: "grid",
+              gap: "14px",
+              minWidth: 0,
+            }}
+          >
+            <div>
+              <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 800 }}>
+                {isAr ? "تواصل معنا" : "Contact Us"}
+              </h2>
+              <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted }}>
+                {isAr
+                  ? "أرسل ملاحظة أمنية أو استفساراً أو اقتراح تطوير لفريق TrustMesh."
+                  : "Send a security note, inquiry, or feature suggestion to the TrustMesh team."}
+              </p>
+            </div>
+
+            <form onSubmit={handleContactSubmit} style={{ display: "grid", gap: "10px" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "10px" }}>
+                <input
+                  type="text"
+                  value={contactName}
+                  onChange={(e) => setContactName(e.target.value)}
+                  placeholder={isAr ? "الاسم *" : "Your name *"}
+                  style={inputStyle}
+                />
+                <input
+                  type="email"
+                  value={contactEmail}
+                  onChange={(e) => setContactEmail(e.target.value)}
+                  placeholder={isAr ? "البريد الإلكتروني (اختياري)" : "Email (optional)"}
+                  style={inputStyle}
+                />
+                <select
+                  value={contactTopic}
+                  onChange={(e) => setContactTopic(e.target.value)}
+                  style={inputStyle}
+                >
+                  <option value="security-feedback">{isAr ? "ملاحظة أمنية" : "Security Feedback"}</option>
+                  <option value="false-positive">{isAr ? "إبلاغ عن نتيجة خاطئة" : "Report False Positive"}</option>
+                  <option value="partnership">{isAr ? "استفسار أو تعاون" : "Inquiry / Collaboration"}</option>
+                </select>
+              </div>
+
+              <textarea
+                rows={4}
+                value={contactMessage}
+                onChange={(e) => setContactMessage(e.target.value)}
+                placeholder={isAr ? "اكتب رسالتك هنا *" : "Write your message *"}
+                style={inputStyle}
+              />
+
+              <button
+                type="submit"
+                style={{
+                  minHeight: "46px",
+                  width: "100%",
+                  padding: "11px 20px",
+                  borderRadius: "11px",
+                  border: "none",
+                  backgroundColor: palette.accent,
+                  color: "#ffffff",
+                  fontWeight: 700,
+                  fontSize: "14px",
+                  cursor: "pointer",
+                }}
+              >
+                {isAr ? "إرسال الرسالة" : "Send Message"}
+              </button>
+            </form>
+
+            {contactSentMsg && (
+              <div style={{ fontSize: "13px", fontWeight: 600, color: isDark ? "#34d399" : "#047857", overflowWrap: "anywhere" }}>
+                {contactSentMsg}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* فوتر بريميم بروابط تنقل سريعة */}
+        <footer
+          style={{
+            backgroundColor: palette.cardBg,
+            border: `1px solid ${palette.border}`,
+            borderRadius: "15px",
+            padding: "14px 16px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+            gap: "10px",
+            fontSize: "13px",
+            color: palette.muted,
+          }}
+        >
+          <div>
+            <strong>TrustMesh</strong> • {isAr ? "حماية معاملات Pi" : "Pi Transaction Security"}
+          </div>
+          <div style={{ display: "flex", gap: "14px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => setSection("privacy")}
+              style={{ minHeight: "36px", background: "none", border: "none", color: palette.accent, cursor: "pointer", fontWeight: 600 }}
+            >
+              {t.nav.privacy}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection("contact")}
+              style={{ minHeight: "36px", background: "none", border: "none", color: palette.accent, cursor: "pointer", fontWeight: 600 }}
+            >
+              {t.nav.contact}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSection("settings")}
+              style={{ minHeight: "36px", background: "none", border: "none", color: palette.accent, cursor: "pointer", fontWeight: 600 }}
+            >
+              {t.nav.settings}
+            </button>
+          </div>
+        </footer>
       </div>
     </div>
   );
