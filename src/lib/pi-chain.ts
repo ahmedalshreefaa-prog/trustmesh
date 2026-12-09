@@ -1,15 +1,18 @@
-export interface ChainTransactionSummary {
-  id: string;
-  createdAt: string;
-  sourceAccount: string;
-  memo?: string;
-  memoType?: string;
-  operationCount?: number;
-}
+import type { MemoAlertItem } from "@/types/security";
 
-export interface ChainAccountInspection {
-  isValidAddress: boolean;
-  address: string;
+const HORIZON_ENDPOINTS = [
+  process.env.PI_HORIZON_URL,
+  "https://api.mainnet.minepi.com",
+  "https://horizon.stellar.org",
+].filter((u): u is string => Boolean(u && u.trim()));
+
+const RPC_ENDPOINTS = [
+  process.env.PI_RPC_URL,
+  "https://soroban-testnet.stellar.org",
+].filter((u): u is string => Boolean(u && u.trim()));
+
+export interface LiveChainCheckResult {
+  isValidWallet: boolean;
   existsOnChain: boolean;
   horizonReachable: boolean;
   rpcReachable: boolean;
@@ -17,72 +20,142 @@ export interface ChainAccountInspection {
   rpcEndpointUsed: string | null;
   lastModifiedLedger?: number;
   homeDomain?: string;
-  flags?: {
-    authRequired?: boolean;
-    authRevocable?: boolean;
-    authImmutable?: boolean;
-    authClawbackEnabled?: boolean;
-  };
-  recentTransactions: ChainTransactionSummary[];
-  suspiciousMemosFound: string[];
-  signals: string[];
+  suspiciousMemosCount: number;
+  recentTxCount: number;
+  sampleMemos: MemoAlertItem[];
+  reasons: string[];
 }
 
-export interface RpcStatusSnapshot {
-  reachable: boolean;
-  endpointUsed: string | null;
-  latestLedger?: number;
-  statusText?: string;
-}
-
-const DEFAULT_HORIZON_ENDPOINTS = [
-  process.env.PI_HORIZON_URL,
-  process.env.NEXT_PUBLIC_PI_HORIZON_URL,
-  "https://api.mainnet.minepi.com",
-  "https://horizon.stellar.org",
-].filter((v): v is string => Boolean(v && v.trim().length > 0));
-
-const DEFAULT_RPC_ENDPOINTS = [
-  process.env.PI_RPC_URL,
-  process.env.NEXT_PUBLIC_PI_RPC_URL,
-  "https://soroban-rpc.mainnet.minepi.com",
-  "https://soroban-testnet.stellar.org",
-].filter((v): v is string => Boolean(v && v.trim().length > 0));
-
-const SUSPICIOUS_MEMO_PATTERNS = [
-  /https?:\/\//i,
-  /\b(claim|airdrop|bonus|reward|unlock|verify|seed|passphrase|private\s*key)\b/i,
-  /\b(pi-?claim|pi-?wallet|pi-?verify|pi-?login|pi-?airdrop)\b/i,
-];
-
-export function isValidPiWalletAddress(input: string): boolean {
-  const trimmed = input.trim();
+export function isStellarLikeWallet(address: string): boolean {
+  const trimmed = address.trim();
   return /^G[A-Z2-7]{55}$/.test(trimmed);
 }
 
-async function fetchWithTimeout(
-  url: string,
-  init: RequestInit = {},
-  timeoutMs = 4500
-): Promise<Response> {
+function detectSuspiciousMemo(memo: string | null, isAr: boolean): string | null {
+  if (!memo || !memo.trim()) return null;
+  const lower = memo.toLowerCase();
+  if (/https?:\/\/|www\.|\.(xyz|top|click|shop|tk|ml|ga|cf|gq)\b/i.test(lower)) {
+    return isAr
+      ? "يحتوي Memo على رابط أو نطاق خارجي مشبوه"
+      : "Memo contains a suspicious link or external domain";
+  }
+  if (/(claim|bonus|airdrop|unlock|seed|passphrase|verify\s*wallet)/i.test(lower)) {
+    return isAr
+      ? "يحتوي Memo على عبارة استدراج أو مطالبة شائعة في التصيد"
+      : "Memo contains phishing/claim lure wording";
+  }
+  return null;
+}
+
+async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 4500): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, {
-      ...init,
-      signal: controller.signal,
-      cache: "no-store",
-    });
+    return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function probePiRpcStatus(): Promise<RpcStatusSnapshot> {
-  for (const endpoint of DEFAULT_RPC_ENDPOINTS) {
-    const cleanUrl = endpoint.replace(/\/+$/, "");
+export async function inspectWalletOnChain(
+  rawWallet: string,
+  isAr: boolean
+): Promise<LiveChainCheckResult> {
+  const wallet = rawWallet.trim();
+  const isValidWallet = isStellarLikeWallet(wallet);
+  const reasons: string[] = [];
+
+  let horizonReachable = false;
+  let horizonEndpointUsed: string | null = null;
+  let existsOnChain = false;
+  let lastModifiedLedger: number | undefined;
+  let homeDomain: string | undefined;
+  let recentTxCount = 0;
+  let sampleMemos: MemoAlertItem[] = [];
+
+  if (!isValidWallet) {
+    reasons.push(
+      isAr
+        ? "صيغة عنوان المحفظة لا تطابق بنية مفاتيح G... القياسية (56 حرفاً)."
+        : "Wallet address does not match standard G... public key format (56 chars)."
+    );
+  }
+
+  for (const base of HORIZON_ENDPOINTS) {
+    const cleanBase = base.replace(/\/+$/, "");
     try {
-      const res = await fetchWithTimeout(cleanUrl, {
+      if (isValidWallet) {
+        const accRes = await fetchWithTimeout(`${cleanBase}/accounts/${encodeURIComponent(wallet)}`);
+        horizonReachable = true;
+        horizonEndpointUsed = cleanBase;
+
+        if (accRes.ok) {
+          existsOnChain = true;
+          const accJson = (await accRes.json()) as {
+            last_modified_ledger?: number;
+            home_domain?: string;
+          };
+          lastModifiedLedger = accJson.last_modified_ledger;
+          homeDomain = accJson.home_domain;
+
+          try {
+            const txRes = await fetchWithTimeout(
+              `${cleanBase}/accounts/${encodeURIComponent(wallet)}/transactions?limit=8&order=desc`
+            );
+            if (txRes.ok) {
+              const txJson = (await txRes.json()) as {
+                _embedded?: {
+                  records?: Array<{
+                    id: string;
+                    created_at: string;
+                    source_account: string;
+                    memo?: string;
+                    memo_type?: string;
+                  }>;
+                };
+              };
+              const txRecords = txJson._embedded?.records ?? [];
+              recentTxCount = txRecords.length;
+              sampleMemos = txRecords.map((tx): MemoAlertItem => {
+                const memoStr = tx.memo_type && tx.memo_type !== "none" ? tx.memo ?? "" : "";
+                return {
+                  txId: tx.id,
+                  createdAt: tx.created_at,
+                  fromAccount: tx.source_account,
+                  amount: "On-chain tx",
+                  assetType: "native",
+                  memo: memoStr,
+                  suspiciousReason: detectSuspiciousMemo(memoStr, isAr),
+                };
+              });
+            }
+          } catch {
+            // تجاهل خطأ جلب المعاملات الفرعية
+          }
+          break;
+        } else if (accRes.status === 404) {
+          existsOnChain = false;
+          break;
+        }
+      } else {
+        const rootRes = await fetchWithTimeout(`${cleanBase}/`);
+        if (rootRes.ok) {
+          horizonReachable = true;
+          horizonEndpointUsed = cleanBase;
+          break;
+        }
+      }
+    } catch {
+      // تجربة المنفذ التالي
+    }
+  }
+
+  let rpcReachable = false;
+  let rpcEndpointUsed: string | null = null;
+
+  for (const rpcUrl of RPC_ENDPOINTS) {
+    try {
+      const rpcRes = await fetchWithTimeout(rpcUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -91,248 +164,66 @@ export async function probePiRpcStatus(): Promise<RpcStatusSnapshot> {
           method: "getHealth",
         }),
       });
-
-      if (!res.ok) continue;
-      const payload = (await res.json()) as {
-        result?: { status?: string; latestLedger?: number };
-      };
-
-      let latestLedger = payload.result?.latestLedger;
-      if (typeof latestLedger !== "number") {
-        try {
-          const ledgerRes = await fetchWithTimeout(cleanUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              jsonrpc: "2.0",
-              id: 2,
-              method: "getLatestLedger",
-            }),
-          });
-          if (ledgerRes.ok) {
-            const ledgerJson = (await ledgerRes.json()) as {
-              result?: { sequence?: number };
-            };
-            if (typeof ledgerJson.result?.sequence === "number") {
-              latestLedger = ledgerJson.result.sequence;
-            }
-          }
-        } catch {
-          // تجاهل في حال عدم دعم getLatestLedger
-        }
+      if (rpcRes.ok) {
+        rpcReachable = true;
+        rpcEndpointUsed = rpcUrl;
+        break;
       }
-
-      return {
-        reachable: true,
-        endpointUsed: cleanUrl,
-        latestLedger,
-        statusText: payload.result?.status || "healthy",
-      };
     } catch {
-      // تجربة نقطة اتصال RPC التالية
+      // تجربة نقطة RPC التالية
     }
   }
 
-  return {
-    reachable: false,
-    endpointUsed: null,
-  };
-}
-
-export async function inspectWalletOnChain(
-  rawAddress: string,
-  isAr = true
-): Promise<ChainAccountInspection> {
-  const address = rawAddress.trim();
-  const valid = isValidPiWalletAddress(address);
-
-  if (!valid) {
-    return {
-      isValidAddress: false,
-      address,
-      existsOnChain: false,
-      horizonReachable: false,
-      rpcReachable: false,
-      horizonEndpointUsed: null,
-      rpcEndpointUsed: null,
-      recentTransactions: [],
-      suspiciousMemosFound: [],
-      signals: [
+  if (isValidWallet) {
+    if (existsOnChain) {
+      reasons.push(
         isAr
-          ? "العنوان المدخل ليس بصيغة محفظة Pi/Stellar القياسية (G... بطول 56 حرفاً)."
-          : "Input does not match a standard Pi/Stellar G-address format (56 chars).",
-      ],
-    };
-  }
-
-  const rpcPromise = probePiRpcStatus();
-
-  let horizonEndpointUsed: string | null = null;
-  let existsOnChain = false;
-  let lastModifiedLedger: number | undefined;
-  let homeDomain: string | undefined;
-  let flags: ChainAccountInspection["flags"];
-  let horizonReachable = false;
-  const recentTransactions: ChainTransactionSummary[] = [];
-  const suspiciousMemosFound: string[] = [];
-  const signals: string[] = [];
-
-  for (const baseEndpoint of DEFAULT_HORIZON_ENDPOINTS) {
-    const cleanBase = baseEndpoint.replace(/\/+$/, "");
-    try {
-      const accRes = await fetchWithTimeout(
-        `${cleanBase}/accounts/${encodeURIComponent(address)}`
+          ? `الحساب نشط ومموّل على السلسلة (${horizonEndpointUsed ?? "Horizon"}).`
+          : `Account is active and funded on-chain (${horizonEndpointUsed ?? "Horizon"}).`
       );
-
-      if (accRes.status === 200) {
-        horizonReachable = true;
-        horizonEndpointUsed = cleanBase;
-        existsOnChain = true;
-
-        const accData = (await accRes.json()) as {
-          last_modified_ledger?: number;
-          home_domain?: string;
-          flags?: {
-            auth_required?: boolean;
-            auth_revocable?: boolean;
-            auth_immutable?: boolean;
-            auth_clawback_enabled?: boolean;
-          };
-        };
-
-        lastModifiedLedger = accData.last_modified_ledger;
-        homeDomain = accData.home_domain;
-        flags = accData.flags
-          ? {
-              authRequired: accData.flags.auth_required,
-              authRevocable: accData.flags.auth_revocable,
-              authImmutable: accData.flags.auth_immutable,
-              authClawbackEnabled: accData.flags.auth_clawback_enabled,
-            }
-          : undefined;
-
-        signals.push(
-          isAr
-            ? `تم التحقق من وجود المحفظة حياً على السلسلة عبر Horizon (${cleanBase}).`
-            : `Verified active account on-chain via Horizon (${cleanBase}).`
+      if (homeDomain) {
+        reasons.push(
+          isAr ? `النطاق المرتبط بالحساب: ${homeDomain}` : `Associated home domain: ${homeDomain}`
         );
-
-        if (homeDomain) {
-          signals.push(
-            isAr
-              ? `النطاق المرتبط بالحساب (Home Domain): ${homeDomain}`
-              : `Account Home Domain: ${homeDomain}`
-          );
-        }
-
-        try {
-          const txRes = await fetchWithTimeout(
-            `${cleanBase}/accounts/${encodeURIComponent(address)}/transactions?limit=8&order=desc`
-          );
-          if (txRes.ok) {
-            const txJson = (await txRes.json()) as {
-              _embedded?: {
-                records?: Array<{
-                  id?: string;
-                  created_at?: string;
-                  source_account?: string;
-                  memo?: string;
-                  memo_type?: string;
-                  operation_count?: number;
-                }>;
-              };
-            };
-
-            const records = txJson._embedded?.records ?? [];
-            for (const rec of records) {
-              if (!rec.id) continue;
-              const memoVal = typeof rec.memo === "string" ? rec.memo : undefined;
-              recentTransactions.push({
-                id: rec.id,
-                createdAt: rec.created_at || "",
-                sourceAccount: rec.source_account || address,
-                memo: memoVal,
-                memoType: rec.memo_type,
-                operationCount: rec.operation_count,
-              });
-
-              if (
-                memoVal &&
-                SUSPICIOUS_MEMO_PATTERNS.some((pat) => pat.test(memoVal))
-              ) {
-                suspiciousMemosFound.push(memoVal);
-              }
-            }
-
-            if (suspiciousMemosFound.length > 0) {
-              signals.push(
-                isAr
-                  ? `رصد ${suspiciousMemosFound.length} Memo مشبوه في أحدث معاملات الحساب على السلسلة.`
-                  : `Detected ${suspiciousMemosFound.length} suspicious Memo(s) in recent on-chain transactions.`
-              );
-            }
-          }
-        } catch {
-          // تجاهل فشل قراءة سجل المعاملات الفرعي إذا نجح فحص الحساب
-        }
-
-        break;
       }
-
-      if (accRes.status === 404) {
-        horizonReachable = true;
-        horizonEndpointUsed = cleanBase;
-        existsOnChain = false;
-        signals.push(
-          isAr
-            ? `العنوان بصيغة صحيحة لكنه غير مموّل أو غير نشط بعد على السلسلة (${cleanBase}).`
-            : `Valid address format, but account is unfunded or not yet active on-chain (${cleanBase}).`
-        );
-        break;
-      }
-    } catch {
-      // تجربة نقطة Horizon التالية
+    } else if (horizonReachable) {
+      reasons.push(
+        isAr
+          ? "العنوان بصيغة صحيحة لكنه غير مموّل أو غير مُفعّل على السلسلة حالياً."
+          : "Address format is valid, but the account is unfunded/inactive on-chain."
+      );
     }
   }
 
-  if (!horizonReachable) {
-    signals.push(
+  const suspiciousMemosCount = sampleMemos.filter((m) => Boolean(m.suspiciousReason)).length;
+  if (suspiciousMemosCount > 0) {
+    reasons.push(
       isAr
-        ? "تعذر الوصول الفوري إلى نقاط Horizon؛ تم الاعتماد على قواعد التحقق وبلاغات المجتمع."
-        : "Horizon endpoints unreachable; fell back to heuristic & community verification."
+        ? `تم رصد ${suspiciousMemosCount} معاملة حديثة تحتوي على Memo مشبوه.`
+        : `Detected ${suspiciousMemosCount} recent transaction(s) with suspicious Memo.`
     );
   }
 
-  const rpcStatus = await rpcPromise;
-  if (rpcStatus.reachable) {
-    signals.push(
+  if (!horizonReachable && !rpcReachable) {
+    reasons.push(
       isAr
-        ? `حالة RPC متصلة (${rpcStatus.endpointUsed})${
-            typeof rpcStatus.latestLedger === "number"
-              ? ` — أحدث Ledger: #${rpcStatus.latestLedger}`
-              : ""
-          }.`
-        : `RPC online (${rpcStatus.endpointUsed})${
-            typeof rpcStatus.latestLedger === "number"
-              ? ` — Latest Ledger: #${rpcStatus.latestLedger}`
-              : ""
-          }.`
+        ? "تعذر الوصول المباشر لنقاط Horizon/RPC في هذه اللحظة؛ تم الاعتماد على الفحص التحليلي والسجل."
+        : "Direct Horizon/RPC endpoints were unreachable; fell back to analytical & registry signals."
     );
   }
 
   return {
-    isValidAddress: true,
-    address,
+    isValidWallet,
     existsOnChain,
     horizonReachable,
-    rpcReachable: rpcStatus.reachable,
+    rpcReachable,
     horizonEndpointUsed,
-    rpcEndpointUsed: rpcStatus.endpointUsed,
+    rpcEndpointUsed,
     lastModifiedLedger,
     homeDomain,
-    flags,
-    recentTransactions,
-    suspiciousMemosFound,
-    signals,
+    suspiciousMemosCount,
+    recentTxCount,
+    sampleMemos,
+    reasons,
   };
 }
