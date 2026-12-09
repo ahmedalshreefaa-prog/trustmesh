@@ -73,10 +73,6 @@ function buildRegistrySummary(): RegistrySummaryItem[] {
   return Array.from(grouped.values());
 }
 
-export function getServerRegistrySnapshot(): RegistrySummaryItem[] {
-  return buildRegistrySummary();
-}
-
 export async function GET() {
   return NextResponse.json(
     {
