@@ -9,27 +9,13 @@ interface ScanRequestBody {
   registry?: RegistryTargetInput[];
 }
 
-const DEFAULT_REGISTRY: RegistryTargetInput[] = [
-  {
-    target: "GCK7...49PQ",
-    reportersCount: 4,
-  },
-  {
-    target: "https://pi-claim-bonus.example",
-    reportersCount: 7,
-  },
-];
-
 export async function POST(req: Request) {
   try {
     const body = (await req.json()) as ScanRequestBody;
     const rawTarget = (body.target ?? "").trim();
     const rawMemo = (body.memo ?? "").trim();
     const isAr = body.isAr !== false;
-    const registry =
-      Array.isArray(body.registry) && body.registry.length > 0
-        ? body.registry
-        : DEFAULT_REGISTRY;
+    const registry = Array.isArray(body.registry) ? body.registry : [];
 
     if (!rawTarget && !rawMemo) {
       return NextResponse.json(
