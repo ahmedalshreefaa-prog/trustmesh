@@ -1,84 +1,59 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import type { MemoAlertItem } from "@/types/security";
 
 interface HorizonPaymentRecord {
   id: string;
   created_at: string;
   from?: string;
+  source_account?: string;
   amount?: string;
   asset_type?: string;
   transaction_hash?: string;
 }
 
-interface HorizonTransactionResponse {
+interface HorizonTransactionRecord {
   memo?: string;
   memo_type?: string;
 }
 
-function isValidPublicAddress(address: string): boolean {
-  return /^G[A-Z2-7]{55}$/.test(address.trim());
+function normalizeAssetType(rawType: unknown): "native" | "custom" {
+  return rawType === "custom" ? "custom" : "native";
 }
 
-function detectSuspiciousMemo(memo: string | null, amountStr: string): string | null {
-  const numAmount = Number.parseFloat(amountStr || "0");
-  const reasons: string[] = [];
+function evaluateMemo(memo: string): string | null {
+  const trimmed = memo.trim();
+  if (!trimmed) return null;
+  const lower = trimmed.toLowerCase();
 
-  if (!Number.isNaN(numAmount) && numAmount > 0 && numAmount <= 0.01) {
-    reasons.push("تحويل بمبلغ ضئيل جدًا (Dust) قد يُستخدم لجذب الانتباه أو اختبار المحفظة.");
+  if (/https?:\/\/|www\.|\.(xyz|top|click|shop|tk|ml|ga|cf|gq)\b/i.test(lower)) {
+    return "رابط أو نطاق خارجي مشبوه داخل حقل Memo";
   }
-
-  if (memo) {
-    const lower = memo.toLowerCase();
-    const phishingPatterns = [
-      "http",
-      "https",
-      ".com",
-      ".net",
-      ".xyz",
-      "claim",
-      "free",
-      "airdrop",
-      "passphrase",
-      "verify",
-      "unlock",
-      "support",
-    ];
-
-    if (phishingPatterns.some((pattern) => lower.includes(pattern))) {
-      reasons.push("نص الـ Memo يحتوي على رابط أو عبارة دعائية/احتيالية محتملة.");
-    }
+  if (/(claim|bonus|airdrop|unlock|seed|passphrase|verify\s*wallet)/i.test(lower)) {
+    return "عبارة استدراج أو مطالبة شائعة في رسائل التصيد";
   }
-
-  return reasons.length > 0 ? reasons.join(" | ") : null;
+  return null;
 }
 
-export async function POST(req: NextRequest) {
+export async function GET(req: Request) {
+  const { searchParams } = new URL(req.url);
+  const wallet = (searchParams.get("wallet") ?? "").trim();
+
+  if (!wallet) {
+    return NextResponse.json({ alerts: [] as MemoAlertItem[] }, { status: 200 });
+  }
+
+  const horizonBase = (
+    process.env.PI_HORIZON_URL || "https://api.mainnet.minepi.com"
+  ).replace(/\/+$/, "");
+
   try {
-    const body = (await req.json()) as { walletAddress?: string };
-    const walletAddress = body.walletAddress?.trim();
-
-    if (!walletAddress || !isValidPublicAddress(walletAddress)) {
-      return NextResponse.json(
-        { error: "يرجى إدخال عنوان محفظة صالح يبدأ بحرف G وطوله 56 حرفًا." },
-        { status: 400 }
-      );
-    }
-
-    const horizonBase =
-      process.env.HORIZON_API_URL?.trim() || "https://api.mainnet.minepi.com";
-    const paymentsUrl = `${horizonBase.replace(/\/$/, "")}/accounts/${walletAddress}/payments?order=desc&limit=10`;
-
-    const paymentsRes = await fetch(paymentsUrl, {
-      headers: { Accept: "application/json" },
-      cache: "no-store",
-    });
+    const paymentsRes = await fetch(
+      `${horizonBase}/accounts/${encodeURIComponent(wallet)}/payments?limit=10&order=desc`,
+      { cache: "no-store" }
+    );
 
     if (!paymentsRes.ok) {
-      return NextResponse.json({
-        walletAddress,
-        alerts: [] as MemoAlertItem[],
-        note: "تعذر جلب سجل المعاملات من Horizon حاليًا أو أن العنوان لم يستقبل معاملات بعد.",
-      });
+      return NextResponse.json({ alerts: [] as MemoAlertItem[] }, { status: 200 });
     }
 
     const paymentsJson = (await paymentsRes.json()) as {
@@ -87,47 +62,45 @@ export async function POST(req: NextRequest) {
     const records = paymentsJson._embedded?.records ?? [];
 
     const alerts: MemoAlertItem[] = await Promise.all(
-      records.map(async (rec) => {
-        let memoText: string | null = null;
+      records.map(async (rec): Promise<MemoAlertItem> => {
+        let memoText = "";
 
         if (rec.transaction_hash) {
           try {
             const txRes = await fetch(
-              `${horizonBase.replace(/\/$/, "")}/transactions/${rec.transaction_hash}`,
-              { headers: { Accept: "application/json" }, cache: "no-store" }
+              `${horizonBase}/transactions/${encodeURIComponent(rec.transaction_hash)}`,
+              { cache: "no-store" }
             );
             if (txRes.ok) {
-              const txData = (await txRes.json()) as HorizonTransactionResponse;
-              if (txData.memo && txData.memo_type && txData.memo_type !== "none") {
-                memoText = txData.memo;
+              const txJson = (await txRes.json()) as HorizonTransactionRecord;
+              if (txJson.memo_type && txJson.memo_type !== "none" && txJson.memo) {
+                memoText = txJson.memo;
               }
             }
           } catch {
-            memoText = null;
+            // تجاهل فشل جلب تفاصيل المعاملة
           }
         }
 
-        const amount = rec.amount ?? "0";
+        const assetType = normalizeAssetType(rec.asset_type);
+        const amountLabel = rec.amount
+          ? `${rec.amount} ${assetType === "native" ? "Pi" : "Asset"}`
+          : "On-chain";
+
         return {
           txId: rec.id,
           createdAt: rec.created_at,
-          fromAccount: rec.from ?? "غير معروف",
-          amount,
-          assetType: rec.asset_type ?? "native",
+          fromAccount: rec.from || rec.source_account || wallet,
+          amount: amountLabel,
+          assetType,
           memo: memoText,
-          suspiciousReason: detectSuspiciousMemo(memoText, amount),
+          suspiciousReason: evaluateMemo(memoText),
         };
       })
     );
 
-    return NextResponse.json({
-      walletAddress,
-      alerts,
-    });
+    return NextResponse.json({ alerts }, { status: 200 });
   } catch {
-    return NextResponse.json(
-      { error: "حدث خطأ أثناء فحص معاملات الـ Memo." },
-      { status: 500 }
-    );
+    return NextResponse.json({ alerts: [] as MemoAlertItem[] }, { status: 200 });
   }
 }
