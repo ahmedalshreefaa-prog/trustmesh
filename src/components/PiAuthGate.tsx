@@ -19,23 +19,16 @@ interface PiSdkInstance {
   ) => Promise<PiAuthResult>;
 }
 
-declare global {
-  interface Window {
-    Pi?: {
-      init: (config: { version: string; sandbox?: boolean }) => void;
-      authenticate: (
-        scopes: string[],
-        onIncompletePaymentFound: (payment: unknown) => void
-      ) => Promise<PiAuthResult>;
-    };
-  }
-}
-
 interface PiAuthGateProps {
   user: PiAuthenticatedUser | null;
   onUserChange: (user: PiAuthenticatedUser | null) => void;
   lang: "ar" | "en";
   theme: "dark" | "light";
+}
+
+function getPiSdk(): PiSdkInstance | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (window as unknown as { Pi?: PiSdkInstance }).Pi;
 }
 
 export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps) {
@@ -50,8 +43,7 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
     let attempts = 0;
     const timer = setInterval(() => {
       attempts += 1;
-      const piSdk: PiSdkInstance | undefined =
-        typeof window !== "undefined" ? window.Pi : undefined;
+      const piSdk = getPiSdk();
 
       if (piSdk) {
         try {
@@ -74,8 +66,7 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
     setStatusNote(null);
 
     try {
-      const piSdk: PiSdkInstance | undefined =
-        typeof window !== "undefined" ? window.Pi : undefined;
+      const piSdk = getPiSdk();
 
       if (piSdk) {
         const auth = await piSdk.authenticate(["username"], () => {
