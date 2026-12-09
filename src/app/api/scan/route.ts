@@ -1,13 +1,30 @@
 import { NextResponse } from "next/server";
-import { evaluateCombinedTransaction } from "@/lib/threat-engine";
 import { inspectWalletOnChain, isValidPiWalletAddress } from "@/lib/pi-chain";
-import type { RiskLevel } from "@/types/security";
+import { evaluateCombinedTransaction, type RegistryTargetInput } from "@/lib/threat-engine";
 
 interface ScanRequestBody {
   target?: string;
   memo?: string;
   isAr?: boolean;
+  registry?: RegistryTargetInput[];
 }
+
+const DEFAULT_REGISTRY: RegistryTargetInput[] = [
+  {
+    target: "GCK7...49PQ",
+    reportersCount: 4,
+    safetyScore: 14,
+    reasonAr: "بلاغات متعددة عن إرسال تحويلات صغيرة مع روابط Memo احتيالية.",
+    reasonEn: "Multiple reports of micro-transfers paired with phishing Memo links.",
+  },
+  {
+    target: "https://pi-claim-bonus.example",
+    reportersCount: 7,
+    safetyScore: 6,
+    reasonAr: "نطاق يستخدم عبارات مطالبة مكافآت وهمية لاستدراج المستخدمين.",
+    reasonEn: "Domain uses fake reward claim lures commonly seen in phishing.",
+  },
+];
 
 export async function POST(req: Request) {
   try {
@@ -15,10 +32,14 @@ export async function POST(req: Request) {
     const rawTarget = (body.target ?? "").trim();
     const rawMemo = (body.memo ?? "").trim();
     const isAr = body.isAr !== false;
+    const registry =
+      Array.isArray(body.registry) && body.registry.length > 0
+        ? body.registry
+        : DEFAULT_REGISTRY;
 
     if (!rawTarget && !rawMemo) {
       return NextResponse.json(
-        { error: "target or memo is required" },
+        { error: "Target or memo is required" },
         { status: 400 }
       );
     }
@@ -26,91 +47,69 @@ export async function POST(req: Request) {
     const baseEval = evaluateCombinedTransaction({
       walletOrUrl: rawTarget,
       memoText: rawMemo,
+      registry,
       isAr,
     });
 
-    let extraRisk = 0;
-    const chainReasons: string[] = [];
-    let chainMeta: {
-      isValidWallet: boolean;
-      existsOnChain: boolean;
-      horizonReachable: boolean;
-      rpcReachable: boolean;
-      horizonEndpointUsed: string | null;
-      rpcEndpointUsed: string | null;
-      lastModifiedLedger?: number;
-      homeDomain?: string;
-      suspiciousMemosCount: number;
-      recentTxCount: number;
-    } | null = null;
+    let chainMeta = null;
+    const extraReasons: string[] = [];
+    let adjustedScore = baseEval.result.score;
 
-    if (rawTarget && isValidPiWalletAddress(rawTarget)) {
-      const inspection = await inspectWalletOnChain(rawTarget, isAr);
-
+    if (rawTarget) {
+      const chainCheck = await inspectWalletOnChain(rawTarget, isAr);
       chainMeta = {
-        isValidWallet: inspection.isValidAddress,
-        existsOnChain: inspection.existsOnChain,
-        horizonReachable: inspection.horizonReachable,
-        rpcReachable: inspection.rpcReachable,
-        horizonEndpointUsed: inspection.horizonEndpointUsed,
-        rpcEndpointUsed: inspection.rpcEndpointUsed,
-        lastModifiedLedger: inspection.lastModifiedLedger,
-        homeDomain: inspection.homeDomain,
-        suspiciousMemosCount: inspection.suspiciousMemosFound.length,
-        recentTxCount: inspection.recentTransactions.length,
+        isValidWallet: chainCheck.isValidWallet,
+        existsOnChain: chainCheck.existsOnChain,
+        horizonReachable: chainCheck.horizonReachable,
+        rpcReachable: chainCheck.rpcReachable,
+        horizonEndpointUsed: chainCheck.horizonEndpointUsed,
+        rpcEndpointUsed: chainCheck.rpcEndpointUsed,
+        lastModifiedLedger: chainCheck.lastModifiedLedger,
+        homeDomain: chainCheck.homeDomain,
+        suspiciousMemosCount: chainCheck.suspiciousMemosCount,
+        recentTxCount: chainCheck.recentTxCount,
       };
 
-      chainReasons.push(...inspection.signals);
-
-      if (inspection.suspiciousMemosFound.length > 0) {
-        extraRisk += Math.min(35, inspection.suspiciousMemosFound.length * 18);
+      for (const r of chainCheck.reasons) {
+        if (!extraReasons.includes(r)) {
+          extraReasons.push(r);
+        }
       }
 
-      if (inspection.flags?.authClawbackEnabled) {
-        extraRisk += 15;
-        chainReasons.push(
-          isAr
-            ? "مفعّل على الحساب خاصية Clawback — انتبه لشروط المصدر والأصل."
-            : "Account has Clawback enabled — verify issuer and asset terms carefully."
-        );
+      if (isValidPiWalletAddress(rawTarget) && chainCheck.suspiciousMemosCount > 0) {
+        adjustedScore = Math.min(100, adjustedScore + 20);
       }
     }
 
-    const mergedScore = Math.min(100, Math.max(0, baseEval.result.score + extraRisk));
-    const mergedSafetyScore = Math.max(0, 100 - mergedScore);
-
-    let mergedRiskLevel: RiskLevel = baseEval.result.riskLevel;
-    if (mergedScore >= 70) {
-      mergedRiskLevel = "malicious";
-    } else if (mergedScore >= 35) {
-      mergedRiskLevel = "suspicious";
-    } else if (
-      rawTarget ||
-      rawMemo
-    ) {
-      mergedRiskLevel = baseEval.result.riskLevel === "unknown" ? "safe" : baseEval.result.riskLevel;
-    }
-
-    const combinedReasons = Array.from(
-      new Set([...baseEval.result.reasons, ...chainReasons])
+    const mergedReasons = Array.from(
+      new Set([...baseEval.result.reasons, ...extraReasons])
     );
+
+    const adjustedRiskLevel =
+      adjustedScore >= 70
+        ? ("malicious" as const)
+        : adjustedScore >= 35
+          ? ("suspicious" as const)
+          : ("safe" as const);
+
+    const adjustedSafetyScore = Math.max(0, 100 - adjustedScore);
 
     return NextResponse.json(
       {
         ...baseEval.result,
-        score: mergedScore,
-        safetyScore: mergedSafetyScore,
-        riskLevel: mergedRiskLevel,
-        reasons: combinedReasons,
+        score: adjustedScore,
+        riskLevel: adjustedRiskLevel,
+        safetyScore: adjustedSafetyScore,
         reportersMatched: baseEval.reportersMatched,
-        chain: chainMeta,
+        reasons: mergedReasons,
         verifiedAt: new Date().toISOString(),
+        chain: chainMeta,
       },
       { status: 200 }
     );
   } catch {
     return NextResponse.json(
-      { error: "Failed to process scan request" },
+      { error: "Invalid scan payload" },
       { status: 400 }
     );
   }
