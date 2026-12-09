@@ -47,6 +47,19 @@ interface ApiReportRecord {
   createdAt: string;
 }
 
+interface ChainScanMeta {
+  isValidWallet: boolean;
+  existsOnChain: boolean;
+  horizonReachable: boolean;
+  rpcReachable: boolean;
+  horizonEndpointUsed: string | null;
+  rpcEndpointUsed: string | null;
+  lastModifiedLedger?: number;
+  homeDomain?: string;
+  suspiciousMemosCount: number;
+  recentTxCount: number;
+}
+
 const INITIAL_FLAGGED_ITEMS: FlaggedRegistryItem[] = [
   {
     id: "FLG-101",
@@ -195,6 +208,7 @@ export default function HomePage() {
   const [scanResult, setScanResult] = useState<ThreatScanResult | null>(null);
   const [scanSafetyScore, setScanSafetyScore] = useState<number | null>(null);
   const [scanReportersCount, setScanReportersCount] = useState<number>(0);
+  const [scanChainMeta, setScanChainMeta] = useState<ChainScanMeta | null>(null);
   const [scanHistory, setScanHistory] = useState<ThreatScanResult[]>([]);
   const [scanStatus, setScanStatus] = useState<string | null>(null);
 
@@ -208,7 +222,7 @@ export default function HomePage() {
 
   const [suspectTarget, setSuspectTarget] = useState("");
   const [suspectType, setSuspectType] = useState<"wallet" | "url">("wallet");
-  const [incidentDate, setIncidentDate] = useState("2026-12-08");
+  const [incidentDate, setIncidentDate] = useState("2026-12-09");
   const [txHash, setTxHash] = useState("");
   const [evidenceFileName, setEvidenceFileName] = useState<string | null>(null);
   const [evidencePreviewUrl, setEvidencePreviewUrl] = useState<string | null>(null);
@@ -264,7 +278,9 @@ export default function HomePage() {
         setFlaggedRegistry((prev) => {
           const next = [...prev];
           for (const rec of data.reports ?? []) {
-            const rKey = rec.reporterKey || `user:${(rec.reporterUsername || "guest_preview").toLowerCase()}`;
+            const rKey =
+              rec.reporterKey ||
+              `user:${(rec.reporterUsername || "guest_preview").toLowerCase()}`;
             const idx = next.findIndex(
               (item) => item.target.toLowerCase() === rec.suspectWalletOrUrl.toLowerCase()
             );
@@ -347,15 +363,15 @@ export default function HomePage() {
 
   const t = {
     topStatus: isAr
-      ? "متوافق مع Pi Browser والموبايل • فحص قبل المعاملة وسجل بلاغات"
-      : "Optimized for Pi Browser & Mobile • Pre-Tx Check & Live Registry",
+      ? "متوافق مع Pi Browser والموبايل • فحص حي عبر Horizon وRPC وسجل بلاغات"
+      : "Optimized for Pi Browser & Mobile • Live Horizon/RPC Check & Registry",
     brandSub: "TRUSTMESH PI SECURITY • EXECUTIVE EDITION",
     title: isAr
       ? "منصة TrustMesh لحماية معاملات Pi واستخبارات التهديدات"
       : "TrustMesh Pi Transaction Shield & Threat Intelligence",
     subtitle: isAr
-      ? "تحقق من أمان المعاملة والمحفظة والـ Memo قبل التنفيذ، واطّلع على عدد المبلّغين ودرجة الأمان — لا يُطلب أي Passphrase أبدًا."
-      : "Check transaction, wallet, and Memo safety before acting, with reporter counts and safety scores — never enter your Passphrase.",
+      ? "تحقق من أمان المعاملة والمحفظة والـ Memo قبل التنفيذ عبر التحقق الحي والبلاغات الموثقة — لا يُطلب أي Passphrase أبدًا."
+      : "Check transaction, wallet, and Memo safety before acting via live chain checks and verified reports — never enter your Passphrase.",
     zeroPass: isAr ? "بدون Passphrase أبدًا" : "Zero-Passphrase",
     darkBtn: isAr
       ? isDark
@@ -391,6 +407,7 @@ export default function HomePage() {
   async function executeCheck(rawTarget: string, rawMemo: string) {
     setScanning(true);
     setScanStatus(null);
+    setScanChainMeta(null);
 
     try {
       const res = await fetch("/api/scan", {
@@ -406,6 +423,7 @@ export default function HomePage() {
         const data = (await res.json()) as ThreatScanResult & {
           safetyScore?: number;
           reportersMatched?: number;
+          chain?: ChainScanMeta | null;
         };
         const matchedFromRegistry = flaggedRegistry.find(
           (item) =>
@@ -423,8 +441,13 @@ export default function HomePage() {
         setScanReportersCount(
           matchedFromRegistry ? matchedFromRegistry.reportersCount : data.reportersMatched ?? 0
         );
+        setScanChainMeta(data.chain ?? null);
         setScanHistory((prev) => [data, ...prev.slice(0, 4)]);
-        setScanStatus(isAr ? "تم التحقق عبر /api/scan" : "Checked via /api/scan");
+        setScanStatus(
+          isAr
+            ? "تم التحقق عبر /api/scan (محرك التحليل + Horizon/RPC)"
+            : "Verified via /api/scan (Engine + Horizon/RPC)"
+        );
         setScanning(false);
         return;
       }
@@ -969,8 +992,8 @@ export default function HomePage() {
               </h2>
               <p style={{ margin: "5px 0 0", fontSize: "13px", color: palette.muted, lineHeight: 1.55 }}>
                 {isAr
-                  ? "أدخل محفظة أو رابطاً أو نص Memo للتحقق هل المعاملة آمنة أو مشكوك فيها أو غير آمنة. الجمل العادية (مثل دفع فاتورة) لا تُصنّف خطيرة تلقائياً."
-                  : "Enter a wallet, link, or Memo text to check if a transaction looks safe, needs caution, or is unsafe. Normal memos (like paying a bill) are not flagged automatically."}
+                  ? "أدخل محفظة أو رابطاً أو نص Memo للتحقق عبر السلسلة الحية وسجل البلاغات. الجمل العادية (مثل دفع فاتورة) لا تُصنّف خطيرة تلقائياً."
+                  : "Enter a wallet, link, or Memo text to check via live chain data and registry reports. Normal memos (like paying a bill) are not flagged automatically."}
               </p>
             </div>
 
@@ -1181,6 +1204,69 @@ export default function HomePage() {
                     </div>
                   </div>
                 </div>
+
+                {scanChainMeta && (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                      fontSize: "12px",
+                    }}
+                  >
+                    <span
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "8px",
+                        backgroundColor: palette.cardBg,
+                        border: `1px solid ${palette.border}`,
+                      }}
+                    >
+                      Horizon:{" "}
+                      {scanChainMeta.horizonReachable
+                        ? isAr
+                          ? "متصل"
+                          : "Online"
+                        : isAr
+                          ? "غير متاح"
+                          : "Offline"}
+                    </span>
+                    <span
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "8px",
+                        backgroundColor: palette.cardBg,
+                        border: `1px solid ${palette.border}`,
+                      }}
+                    >
+                      RPC:{" "}
+                      {scanChainMeta.rpcReachable
+                        ? isAr
+                          ? "متصل"
+                          : "Online"
+                        : isAr
+                          ? "غير متاح"
+                          : "Offline"}
+                    </span>
+                    <span
+                      style={{
+                        padding: "4px 10px",
+                        borderRadius: "8px",
+                        backgroundColor: palette.cardBg,
+                        border: `1px solid ${palette.border}`,
+                      }}
+                    >
+                      {isAr ? "حالة الحساب" : "On-Chain Account"}:{" "}
+                      {scanChainMeta.existsOnChain
+                        ? isAr
+                          ? "نشط على السلسلة"
+                          : "Active"
+                        : isAr
+                          ? "غير نشط/غير ممول"
+                          : "Unfunded/Inactive"}
+                    </span>
+                  </div>
+                )}
 
                 <ul
                   style={{
