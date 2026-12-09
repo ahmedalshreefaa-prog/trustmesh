@@ -18,13 +18,31 @@ export interface EvaluatedTransactionOutput {
   reportersMatched: number;
 }
 
+function normalizeComparableTarget(value: string): string {
+  const trimmed = value.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      const path = parsed.pathname === "/" ? "" : parsed.pathname.toLowerCase();
+      return `${parsed.protocol.toLowerCase()}//${host}${path}`;
+    } catch {
+      return trimmed.toLowerCase();
+    }
+  }
+  return trimmed.toLowerCase();
+}
+
 function detectTargetType(value: string): "wallet" | "url" | "memo" {
   const trimmed = value.trim();
-  if (/^https?:\/\//i.test(trimmed) || /\.[a-z]{2,}(\/|$)/i.test(trimmed)) {
+  if (/^https?:\/\//i.test(trimmed)) {
     return "url";
   }
-  if (/^G[A-Z2-7]{10,55}$/.test(trimmed) || trimmed.includes("...")) {
+  if (/^G[A-Z2-7]{55}$/.test(trimmed) || /^M[A-Z2-7]{68}$/.test(trimmed)) {
     return "wallet";
+  }
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(trimmed)) {
+    return "url";
   }
   return "memo";
 }
@@ -56,35 +74,33 @@ export function evaluateCombinedTransaction(
     };
   }
 
-  let riskScore = 10;
+  let riskScore = 0;
   const reasons: string[] = [];
   let reportersMatched = 0;
 
-  const matchedRegistry = cleanTarget
+  const normalizedTarget = cleanTarget ? normalizeComparableTarget(cleanTarget) : "";
+
+  const matchedRegistry = normalizedTarget
     ? input.registry.find(
-        (item) =>
-          item.target.toLowerCase() === cleanTarget.toLowerCase() ||
-          cleanTarget.toLowerCase().includes(item.target.toLowerCase()) ||
-          (item.target.includes("...") &&
-            cleanTarget.toLowerCase().startsWith(item.target.split("...")[0].toLowerCase()))
+        (item) => normalizeComparableTarget(item.target) === normalizedTarget
       )
     : undefined;
 
-  if (matchedRegistry) {
+  if (matchedRegistry && matchedRegistry.reportersCount > 0) {
     reportersMatched = matchedRegistry.reportersCount;
-    const registryPenalty = Math.min(75, 45 + matchedRegistry.reportersCount * 5);
+    const registryPenalty = Math.min(80, 50 + matchedRegistry.reportersCount * 6);
     riskScore += registryPenalty;
     reasons.push(
       isAr
-        ? `الهدف مسجل في سجل البلاغات (${matchedRegistry.reportersCount} رائد أبلغوا عنه).`
-        : `Target is present in the flagged registry (${matchedRegistry.reportersCount} reporter(s)).`
+        ? `الهدف مسجل في سجل البلاغات الموثق (${matchedRegistry.reportersCount} رائد أبلغوا عنه).`
+        : `Target appears in the verified flagged registry (${matchedRegistry.reportersCount} reporter(s)).`
     );
   }
 
   const lowerAll = combinedText.toLowerCase();
 
   if (/\bhttp:\/\//i.test(combinedText)) {
-    riskScore += 20;
+    riskScore += 25;
     reasons.push(
       isAr
         ? "يحتوي على رابط HTTP غير مشفر بدلاً من HTTPS."
@@ -92,25 +108,29 @@ export function evaluateCombinedTransaction(
     );
   }
 
-  if (/https?:\/\/|www\.|\.(xyz|top|click|shop|tk|ml|ga|cf|gq)\b/i.test(lowerAll)) {
+  if (
+    /https?:\/\/|www\.|t\.me\/|bit\.ly\/|tinyurl\.com\/|\.(xyz|top|click|shop|tk|ml|ga|cf|gq|pw|icu|rest)\b/i.test(
+      lowerAll
+    )
+  ) {
     riskScore += 30;
     reasons.push(
       isAr
-        ? "تم رصد رابط أو نطاق خارجي في المعاملة أو الـ Memo — تحقق جيداً قبل فتحه أو التحويل."
-        : "Detected an external link or domain in the target or Memo — verify carefully before acting."
+        ? "تم رصد رابط أو نطاق خارجي/مختصر — تحقق جيداً قبل فتح الرابط أو إرسال أي أصول."
+        : "Detected an external or shortened link/domain — verify carefully before opening or sending assets."
     );
   }
 
   if (
-    /(claim\s*(bonus|reward|pi|airdrop)|seed\s*phrase|passphrase|private\s*key|unlock\s*wallet|verify\s*account)/i.test(
+    /(claim\s*(bonus|reward|pi|airdrop)|seed\s*phrase|passphrase|private\s*key|unlock\s*wallet|verify\s*account|kyc\s*reward|free\s*pi|migration\s*claim)/i.test(
       lowerAll
     )
   ) {
     riskScore += 45;
     reasons.push(
       isAr
-        ? "تتضمن البيانات عبارات استدراج أو مطالبة شائعة في محاولات التصيد والاحتيال."
-        : "Includes claim/lure or credential-harvesting wording commonly seen in phishing."
+        ? "تتضمن البيانات عبارات استدراج أو مطالبة شائعة في محاولات التصيد وسرقة المحافظ."
+        : "Includes credential-harvesting or phishing lure wording commonly used to steal wallets."
     );
   }
 
