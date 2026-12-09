@@ -1,22 +1,25 @@
 import type { MemoAlertItem } from "@/types/security";
 
-const HORIZON_ENDPOINTS = [
-  process.env.PI_HORIZON_URL,
-  "https://api.mainnet.minepi.com",
-  "https://horizon.stellar.org",
-].filter((u): u is string => Boolean(u && u.trim()));
+const PRIMARY_HORIZON_URL = (
+  process.env.PI_HORIZON_URL || "https://api.mainnet.minepi.com"
+).replace(/\/+$/, "");
 
-const RPC_ENDPOINTS = [
-  process.env.PI_RPC_URL,
-  "https://soroban-testnet.stellar.org",
-].filter((u): u is string => Boolean(u && u.trim()));
+const FALLBACK_HORIZON_URLS = [
+  "https://horizon.stellar.org",
+].map((u) => u.replace(/\/+$/, ""));
+
+const RPC_ENDPOINTS = [process.env.PI_RPC_URL]
+  .filter((u): u is string => Boolean(u && u.trim()))
+  .map((u) => u.replace(/\/+$/, ""));
 
 export interface LiveChainCheckResult {
   isValidWallet: boolean;
+  isMuxedWallet: boolean;
   existsOnChain: boolean;
   horizonReachable: boolean;
   rpcReachable: boolean;
   horizonEndpointUsed: string | null;
+  isPrimaryPiHorizon: boolean;
   rpcEndpointUsed: string | null;
   lastModifiedLedger?: number;
   homeDomain?: string;
@@ -31,23 +34,45 @@ export function isStellarLikeWallet(address: string): boolean {
   return /^G[A-Z2-7]{55}$/.test(trimmed);
 }
 
+export function isMuxedWalletAddress(address: string): boolean {
+  const trimmed = address.trim();
+  return /^M[A-Z2-7]{68}$/.test(trimmed);
+}
+
 export function isValidPiWalletAddress(address: string): boolean {
-  return isStellarLikeWallet(address);
+  return isStellarLikeWallet(address) || isMuxedWalletAddress(address);
 }
 
 function detectSuspiciousMemo(memo: string | null, isAr: boolean): string | null {
   if (!memo || !memo.trim()) return null;
   const lower = memo.toLowerCase();
-  if (/https?:\/\/|www\.|\.(xyz|top|click|shop|tk|ml|ga|cf|gq)\b/i.test(lower)) {
+
+  if (
+    /https?:\/\/|www\.|t\.me\/|bit\.ly\/|tinyurl\.com\/|\.(xyz|top|click|shop|tk|ml|ga|cf|gq|pw|icu|rest)\b/i.test(
+      lower
+    )
+  ) {
     return isAr
-      ? "يحتوي Memo على رابط أو نطاق خارجي مشبوه"
-      : "Memo contains a suspicious link or external domain";
+      ? "يحتوي Memo على رابط أو نطاق خارجي/مختصر مشبوه"
+      : "Memo contains a suspicious link, shortener, or external domain";
   }
-  if (/(claim|bonus|airdrop|unlock|seed|passphrase|verify\s*wallet)/i.test(lower)) {
+
+  if (
+    /(claim|bonus|airdrop|unlock|seed|passphrase|private\s*key|verify\s*wallet|kyc\s*reward|free\s*pi|migration\s*claim)/i.test(
+      lower
+    )
+  ) {
     return isAr
-      ? "يحتوي Memo على عبارة استدراج أو مطالبة شائعة في التصيد"
-      : "Memo contains phishing/claim lure wording";
+      ? "يحتوي Memo على عبارة استدراج أو مطالبة شائعة في هجمات التصيد"
+      : "Memo contains phishing lure or reward/migration claim wording";
   }
+
+  if (/(pi-network|minepi|pinet|piwallet)[a-z0-9-]*\.(com|net|org|io|app|site|online)/i.test(lower)) {
+    return isAr
+      ? "يحتوي Memo على اسم نطاق يحاكي علامة Pi وقد يكون منتحلاً"
+      : "Memo references a Pi-lookalike domain that may be spoofing";
+  }
+
   return null;
 }
 
@@ -63,7 +88,11 @@ async function fetchWithTimeout(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+      cache: "no-store",
+    });
   } finally {
     clearTimeout(timer);
   }
@@ -74,11 +103,14 @@ export async function inspectWalletOnChain(
   isAr: boolean
 ): Promise<LiveChainCheckResult> {
   const wallet = rawWallet.trim();
-  const isValidWallet = isStellarLikeWallet(wallet);
+  const isStandardAccount = isStellarLikeWallet(wallet);
+  const isMuxedWallet = isMuxedWalletAddress(wallet);
+  const isValidWallet = isStandardAccount || isMuxedWallet;
   const reasons: string[] = [];
 
   let horizonReachable = false;
   let horizonEndpointUsed: string | null = null;
+  let isPrimaryPiHorizon = false;
   let existsOnChain = false;
   let lastModifiedLedger: number | undefined;
   let homeDomain: string | undefined;
@@ -88,20 +120,34 @@ export async function inspectWalletOnChain(
   if (!isValidWallet) {
     reasons.push(
       isAr
-        ? "صيغة عنوان المحفظة لا تطابق بنية مفاتيح G... القياسية (56 حرفاً)."
-        : "Wallet address does not match standard G... public key format (56 chars)."
+        ? "صيغة العنوان لا تطابق مفاتيح G... (56 حرفاً) أو عناوين M... (69 حرفاً)."
+        : "Address does not match standard G... (56-char) or muxed M... (69-char) format."
+    );
+  } else if (isMuxedWallet) {
+    reasons.push(
+      isAr
+        ? "العنوان بصيغة Muxed (يبدأ بـ M)؛ يُنصح بمطابقة الحساب الأساسي والـ Memo بعناية قبل الإرسال."
+        : "Address is a muxed account (M...); verify base account and Memo carefully before sending."
     );
   }
 
-  for (const base of HORIZON_ENDPOINTS) {
-    const cleanBase = base.replace(/\/+$/, "");
+  const candidateHorizons: Array<{ url: string; primary: boolean }> = [
+    { url: PRIMARY_HORIZON_URL, primary: true },
+    ...FALLBACK_HORIZON_URLS.filter((u) => u !== PRIMARY_HORIZON_URL).map((url) => ({
+      url,
+      primary: false,
+    })),
+  ];
+
+  for (const candidate of candidateHorizons) {
     try {
-      if (isValidWallet) {
+      if (isStandardAccount) {
         const accRes = await fetchWithTimeout(
-          `${cleanBase}/accounts/${encodeURIComponent(wallet)}`
+          `${candidate.url}/accounts/${encodeURIComponent(wallet)}`
         );
         horizonReachable = true;
-        horizonEndpointUsed = cleanBase;
+        horizonEndpointUsed = candidate.url;
+        isPrimaryPiHorizon = candidate.primary;
 
         if (accRes.ok) {
           existsOnChain = true;
@@ -114,7 +160,7 @@ export async function inspectWalletOnChain(
 
           try {
             const txRes = await fetchWithTimeout(
-              `${cleanBase}/accounts/${encodeURIComponent(wallet)}/transactions?limit=8&order=desc`
+              `${candidate.url}/accounts/${encodeURIComponent(wallet)}/transactions?limit=10&order=desc`
             );
             if (txRes.ok) {
               const txJson = (await txRes.json()) as {
@@ -145,19 +191,27 @@ export async function inspectWalletOnChain(
               });
             }
           } catch {
-            // تجاهل خطأ جلب المعاملات الفرعية
+            // تجاهل خطأ جلب سجل المعاملات الفرعية
           }
-          break;
+
+          if (candidate.primary) {
+            break;
+          }
         } else if (accRes.status === 404) {
           existsOnChain = false;
-          break;
+          if (candidate.primary) {
+            break;
+          }
         }
       } else {
-        const rootRes = await fetchWithTimeout(`${cleanBase}/`);
+        const rootRes = await fetchWithTimeout(`${candidate.url}/`);
         if (rootRes.ok) {
           horizonReachable = true;
-          horizonEndpointUsed = cleanBase;
-          break;
+          horizonEndpointUsed = candidate.url;
+          isPrimaryPiHorizon = candidate.primary;
+          if (candidate.primary) {
+            break;
+          }
         }
       }
     } catch {
@@ -189,12 +243,12 @@ export async function inspectWalletOnChain(
     }
   }
 
-  if (isValidWallet) {
+  if (isStandardAccount) {
     if (existsOnChain) {
       reasons.push(
         isAr
-          ? `الحساب نشط ومموّل على السلسلة (${horizonEndpointUsed ?? "Horizon"}).`
-          : `Account is active and funded on-chain (${horizonEndpointUsed ?? "Horizon"}).`
+          ? `الحساب نشط ومموّل على السلسلة (${horizonEndpointUsed ?? "Horizon"}${!isPrimaryPiHorizon ? " - مصدر احتياطي" : ""}).`
+          : `Account is active and funded on-chain (${horizonEndpointUsed ?? "Horizon"}${!isPrimaryPiHorizon ? " - fallback" : ""}).`
       );
       if (homeDomain) {
         reasons.push(
@@ -222,17 +276,19 @@ export async function inspectWalletOnChain(
   if (!horizonReachable && !rpcReachable) {
     reasons.push(
       isAr
-        ? "تعذر الوصول المباشر لنقاط Horizon/RPC في هذه اللحظة؛ تم الاعتماد على الفحص التحليلي والسجل."
-        : "Direct Horizon/RPC endpoints were unreachable; fell back to analytical & registry signals."
+        ? "تعذر الوصول المباشر لنقاط Horizon/RPC في هذه اللحظة؛ الاعتماد على الفحص التحليلي والسجل الموثق فقط."
+        : "Direct Horizon/RPC endpoints were unreachable; relying on analytical engine and verified registry only."
     );
   }
 
   return {
     isValidWallet,
+    isMuxedWallet,
     existsOnChain,
     horizonReachable,
     rpcReachable,
     horizonEndpointUsed,
+    isPrimaryPiHorizon,
     rpcEndpointUsed,
     lastModifiedLedger,
     homeDomain,
