@@ -1,24 +1,22 @@
+export type RiskLevel = "safe" | "suspicious" | "malicious" | "unknown";
+
 export interface PiAuthenticatedUser {
   uid: string;
   username: string;
+  accessToken?: string;
+  verifiedAt?: string;
 }
-
-export interface VerifyAuthResponse {
-  authenticated: boolean;
-  user?: PiAuthenticatedUser;
-  error?: string;
-}
-
-export type RiskLevel = "safe" | "suspicious" | "malicious" | "unknown";
 
 export interface ThreatScanResult {
   target: string;
-  targetType: "url" | "wallet";
+  targetType: "wallet" | "url" | "memo";
   riskLevel: RiskLevel;
-  score: number; // من 0 إلى 100
+  score: number;
+  safetyScore?: number;
+  reportersMatched?: number;
   reasons: string[];
-  cached: boolean;
   checkedAt: string;
+  verifiedAt?: string;
 }
 
 export interface MemoAlertItem {
@@ -26,8 +24,8 @@ export interface MemoAlertItem {
   createdAt: string;
   fromAccount: string;
   amount: string;
-  assetType: string;
-  memo: string | null;
+  assetType: "native" | "custom";
+  memo: string;
   suspiciousReason: string | null;
 }
 
