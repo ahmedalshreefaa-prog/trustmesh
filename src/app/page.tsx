@@ -60,54 +60,6 @@ interface ChainScanMeta {
   recentTxCount: number;
 }
 
-const INITIAL_FLAGGED_ITEMS: FlaggedRegistryItem[] = [
-  {
-    id: "FLG-101",
-    target: "GCK7...49PQ",
-    targetType: "wallet",
-    reportersCount: 4,
-    reporterKeys: ["seed-1", "seed-2", "seed-3", "seed-4"],
-    safetyScore: 14,
-    riskLevel: "malicious",
-    reasonAr: "بلاغات متعددة عن إرسال تحويلات صغيرة مع روابط Memo احتيالية.",
-    reasonEn: "Multiple reports of micro-transfers paired with phishing Memo links.",
-    lastUpdated: "2026-12-08",
-  },
-  {
-    id: "FLG-102",
-    target: "https://pi-claim-bonus.example",
-    targetType: "url",
-    reportersCount: 7,
-    reporterKeys: ["u1", "u2", "u3", "u4", "u5", "u6", "u7"],
-    safetyScore: 6,
-    riskLevel: "malicious",
-    reasonAr: "نطاق يستخدم عبارات مطالبة مكافآت وهمية لاستدراج المستخدمين.",
-    reasonEn: "Domain uses fake reward claim lures commonly seen in phishing.",
-    lastUpdated: "2026-12-08",
-  },
-];
-
-const SAMPLE_MEMOS: MemoAlertItem[] = [
-  {
-    txId: "tx_904182a",
-    createdAt: "2026-12-08 09:15",
-    fromAccount: "GCK7...49PQ",
-    amount: "125.00 Pi",
-    assetType: "native",
-    memo: "Claim bonus reward at pi-verify-claim.example",
-    suspiciousReason: "رابط خارجي مشبوه داخل حقل Memo يطلب مطالبة مكافأة",
-  },
-  {
-    txId: "tx_904199c",
-    createdAt: "2026-12-08 10:40",
-    fromAccount: "GBD2...81LM",
-    amount: "40.50 Pi",
-    assetType: "native",
-    memo: "سداد فاتورة كهرباء — رقم اشتراك #7742",
-    suspiciousReason: null,
-  },
-];
-
 function analyzeDomainSpoof(rawInput: string, isAr: boolean): {
   domain: string;
   score: number;
@@ -197,8 +149,7 @@ export default function HomePage() {
   const [lang, setLang] = useState<LangMode>("ar");
   const [section, setSection] = useState<NavSection>("scanner");
 
-  const [flaggedRegistry, setFlaggedRegistry] =
-    useState<FlaggedRegistryItem[]>(INITIAL_FLAGGED_ITEMS);
+  const [flaggedRegistry, setFlaggedRegistry] = useState<FlaggedRegistryItem[]>([]);
   const [registryQuery, setRegistryQuery] = useState("");
   const [registryFilter, setRegistryFilter] = useState<"all" | "wallet" | "url">("all");
 
@@ -217,8 +168,11 @@ export default function HomePage() {
     typeof analyzeDomainSpoof
   > | null>(null);
 
-  const [memos] = useState<MemoAlertItem[]>(SAMPLE_MEMOS);
-  const [onlySuspicious, setOnlySuspicious] = useState(true);
+  const [memoWalletInput, setMemoWalletInput] = useState("");
+  const [memos, setMemos] = useState<MemoAlertItem[]>([]);
+  const [loadingMemos, setLoadingMemos] = useState(false);
+  const [memoError, setMemoError] = useState<string | null>(null);
+  const [onlySuspicious, setOnlySuspicious] = useState(false);
 
   const [suspectTarget, setSuspectTarget] = useState("");
   const [suspectType, setSuspectType] = useState<"wallet" | "url">("wallet");
@@ -409,6 +363,11 @@ export default function HomePage() {
     setScanStatus(null);
     setScanChainMeta(null);
 
+    const liveRegistryPayload = flaggedRegistry.map((item) => ({
+      target: item.target,
+      reportersCount: item.reportersCount,
+    }));
+
     try {
       const res = await fetch("/api/scan", {
         method: "POST",
@@ -417,6 +376,7 @@ export default function HomePage() {
           target: rawTarget.trim() || rawMemo.trim(),
           memo: rawMemo.trim(),
           isAr,
+          registry: liveRegistryPayload,
         }),
       });
       if (res.ok) {
@@ -445,8 +405,8 @@ export default function HomePage() {
         setScanHistory((prev) => [data, ...prev.slice(0, 4)]);
         setScanStatus(
           isAr
-            ? "تم التحقق عبر /api/scan (محرك التحليل + Horizon/RPC)"
-            : "Verified via /api/scan (Engine + Horizon/RPC)"
+            ? "تم التحقق الحي عبر /api/scan (محرك التحليل + Horizon/RPC + السجل الحي)"
+            : "Live verification via /api/scan (Engine + Horizon/RPC + Live Registry)"
         );
         setScanning(false);
         return;
@@ -458,10 +418,7 @@ export default function HomePage() {
     const evaluated = evaluateCombinedTransaction({
       walletOrUrl: rawTarget,
       memoText: rawMemo,
-      registry: flaggedRegistry.map((item) => ({
-        target: item.target,
-        reportersCount: item.reportersCount,
-      })),
+      registry: liveRegistryPayload,
       isAr,
     });
 
@@ -480,6 +437,52 @@ export default function HomePage() {
   function handleCheckSubmit(e: React.FormEvent) {
     e.preventDefault();
     void executeCheck(targetInput, memoInput);
+  }
+
+  async function handleFetchWalletMemos(e: React.FormEvent) {
+    e.preventDefault();
+    const cleanWallet = memoWalletInput.trim();
+    if (!cleanWallet) {
+      setMemoError(
+        isAr
+          ? "أدخل عنوان محفظة Pi (يبدأ بـ G) لجلب المعاملات الحية وفحص Memo."
+          : "Enter a Pi wallet address (starting with G) to fetch live transactions and Memos."
+      );
+      return;
+    }
+
+    setLoadingMemos(true);
+    setMemoError(null);
+    try {
+      const res = await fetch(
+        `/api/memo-guard?wallet=${encodeURIComponent(cleanWallet)}`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) {
+        setMemoError(
+          isAr ? "تعذر جلب بيانات Memo من الشبكة حالياً." : "Could not fetch Memo data from chain."
+        );
+        setMemos([]);
+      } else {
+        const data = (await res.json()) as { alerts?: MemoAlertItem[] };
+        const list = data.alerts ?? [];
+        setMemos(list);
+        if (list.length === 0) {
+          setMemoError(
+            isAr
+              ? "لم يتم العثور على معاملات حديثة لهذه المحفظة على Horizon أو المحفظة غير مفعّلة بعد."
+              : "No recent transactions found for this wallet on Horizon or account not yet active."
+          );
+        }
+      }
+    } catch {
+      setMemoError(
+        isAr ? "حدث خطأ أثناء الاتصال بـ /api/memo-guard." : "Error connecting to /api/memo-guard."
+      );
+      setMemos([]);
+    } finally {
+      setLoadingMemos(false);
+    }
   }
 
   function handleEvidenceFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -987,8 +990,8 @@ export default function HomePage() {
               </h2>
               <p style={{ margin: 0, fontSize: "13px", color: palette.muted }}>
                 {isAr
-                  ? "أدخل عنوان المحفظة أو الرابط ونص الـ Memo للتحقق قبل إرسال أي معاملة."
-                  : "Enter a wallet address or URL and Memo text to inspect before sending."}
+                  ? "أدخل عنوان المحفظة أو الرابط ونص الـ Memo للتحقق الحي قبل إرسال أي معاملة."
+                  : "Enter a wallet address or URL and Memo text for live verification before sending."}
               </p>
             </div>
 
@@ -1037,11 +1040,11 @@ export default function HomePage() {
               >
                 {scanning
                   ? isAr
-                    ? "جاري الفحص..."
+                    ? "جاري الفحص الحي..."
                     : "Scanning..."
                   : isAr
-                    ? "فحص الآن"
-                    : "Check Now"}
+                    ? "فحص حي الآن"
+                    : "Run Live Check"}
               </button>
             </form>
 
@@ -1072,7 +1075,7 @@ export default function HomePage() {
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                  <strong style={{ fontSize: "15px" }}>{scanResult.target}</strong>
+                  <strong style={{ fontSize: "15px", overflowWrap: "anywhere" }}>{scanResult.target}</strong>
                   <span
                     style={{
                       padding: "4px 10px",
@@ -1213,7 +1216,7 @@ export default function HomePage() {
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
               <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 700 }}>
-                {isAr ? "مراقبة تنبيهات Memo" : "Memo Anomaly Monitor"}
+                {isAr ? "فحص تنبيهات Memo الحي من الشبكة" : "Live Chain Memo Anomaly Monitor"}
               </h2>
               <label style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px", cursor: "pointer" }}>
                 <input
@@ -1224,6 +1227,53 @@ export default function HomePage() {
                 {isAr ? "إظهار التنبيهات المشبوهة فقط" : "Show suspicious only"}
               </label>
             </div>
+
+            <form onSubmit={handleFetchWalletMemos} style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <input
+                type="text"
+                value={memoWalletInput}
+                onChange={(e) => setMemoWalletInput(e.target.value)}
+                placeholder={isAr ? "أدخل عنوان محفظة Pi (G...)" : "Enter Pi wallet address (G...)"}
+                style={{ ...inputStyle, flex: "1 1 260px" }}
+              />
+              <button
+                type="submit"
+                disabled={loadingMemos}
+                style={{
+                  minHeight: "44px",
+                  padding: "10px 18px",
+                  borderRadius: "11px",
+                  border: "none",
+                  backgroundColor: palette.accent,
+                  color: isDark ? "#06101d" : "#ffffff",
+                  fontWeight: 700,
+                  cursor: loadingMemos ? "not-allowed" : "pointer",
+                }}
+              >
+                {loadingMemos
+                  ? isAr
+                    ? "جاري الجلب..."
+                    : "Fetching..."
+                  : isAr
+                    ? "جلب معاملات المحفظة"
+                    : "Fetch Wallet Memos"}
+              </button>
+            </form>
+
+            {memoError && (
+              <div
+                style={{
+                  fontSize: "13px",
+                  color: palette.muted,
+                  backgroundColor: palette.cardSoft,
+                  border: `1px solid ${palette.border}`,
+                  borderRadius: "10px",
+                  padding: "10px 12px",
+                }}
+              >
+                {memoError}
+              </div>
+            )}
 
             <div style={{ display: "grid", gap: "10px" }}>
               {displayedMemos.map((m) => (
@@ -1239,13 +1289,13 @@ export default function HomePage() {
                   }}
                 >
                   <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", fontSize: "13px" }}>
-                    <strong>{m.txId}</strong>
+                    <strong style={{ overflowWrap: "anywhere" }}>{m.txId}</strong>
                     <span style={{ color: palette.muted }}>{m.createdAt}</span>
                   </div>
-                  <div style={{ fontSize: "13px" }}>
-                    <strong>Memo:</strong> {m.memo}
+                  <div style={{ fontSize: "13px", overflowWrap: "anywhere" }}>
+                    <strong>Memo:</strong> {m.memo || (isAr ? "(بدون Memo)" : "(No Memo)")}
                   </div>
-                  <div style={{ fontSize: "12px", color: palette.muted }}>
+                  <div style={{ fontSize: "12px", color: palette.muted, overflowWrap: "anywhere" }}>
                     {isAr ? "من:" : "From:"} {m.fromAccount} • {m.amount}
                   </div>
                   {m.suspiciousReason && (
@@ -1276,8 +1326,8 @@ export default function HomePage() {
               </h2>
               <p style={{ margin: 0, fontSize: "13px", color: palette.muted }}>
                 {isAr
-                  ? "أضف بلاغاً موثقاً حول محفظة أو رابط مشبوه لتحديث السجل المشترك."
-                  : "Submit an evidence report for a suspicious wallet or URL."}
+                  ? "أضف بلاغاً موثقاً حول محفظة أو رابط مشبوه لتحديث السجل الحي."
+                  : "Submit an evidence report for a suspicious wallet or URL to update the live registry."}
               </p>
             </div>
 
@@ -1418,29 +1468,46 @@ export default function HomePage() {
                 </select>
               </div>
 
-              {filteredRegistry.map((item) => (
+              {filteredRegistry.length === 0 ? (
                 <div
-                  key={item.id}
                   style={{
                     backgroundColor: palette.cardSoft,
                     border: `1px solid ${palette.border}`,
                     borderRadius: "12px",
-                    padding: "12px 14px",
-                    display: "grid",
-                    gap: "4px",
+                    padding: "14px",
+                    fontSize: "13px",
+                    color: palette.muted,
                   }}
                 >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                    <strong style={{ fontSize: "14px", overflowWrap: "anywhere" }}>{item.target}</strong>
-                    <span style={{ fontSize: "12px", fontWeight: 700, color: palette.accent }}>
-                      {item.reportersCount} {isAr ? "مبلّغ" : "reporters"} • {isAr ? "أمان" : "Safety"} {item.safetyScore}%
-                    </span>
-                  </div>
-                  <div style={{ fontSize: "13px", color: palette.muted }}>
-                    {isAr ? item.reasonAr : item.reasonEn}
-                  </div>
+                  {isAr
+                    ? "لا توجد أهداف مبلغ عنها في السجل الحي بعد. أضف أول بلاغ من النموذج بالأعلى."
+                    : "No flagged targets in the live registry yet. Submit the first report above."}
                 </div>
-              ))}
+              ) : (
+                filteredRegistry.map((item) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      backgroundColor: palette.cardSoft,
+                      border: `1px solid ${palette.border}`,
+                      borderRadius: "12px",
+                      padding: "12px 14px",
+                      display: "grid",
+                      gap: "4px",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+                      <strong style={{ fontSize: "14px", overflowWrap: "anywhere" }}>{item.target}</strong>
+                      <span style={{ fontSize: "12px", fontWeight: 700, color: palette.accent }}>
+                        {item.reportersCount} {isAr ? "مبلّغ" : "reporters"} • {isAr ? "أمان" : "Safety"} {item.safetyScore}%
+                      </span>
+                    </div>
+                    <div style={{ fontSize: "13px", color: palette.muted }}>
+                      {isAr ? item.reasonAr : item.reasonEn}
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
 
             {reports.length > 0 && (
@@ -1461,7 +1528,7 @@ export default function HomePage() {
                     }}
                   >
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                      <strong style={{ fontSize: "13px" }}>
+                      <strong style={{ fontSize: "13px", overflowWrap: "anywhere" }}>
                         {rep.reportId} — {rep.suspectWalletOrUrl}
                       </strong>
                       <button
