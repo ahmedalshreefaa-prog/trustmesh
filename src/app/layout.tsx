@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
-import React from "react";
+import Script from "next/script";
 
 export const metadata: Metadata = {
-  title: "TrustMesh — Pi Network Security Utility",
+  title: "TrustMesh — Pi Transaction Shield & Threat Intelligence",
   description:
-    "Real-time link and wallet scanner, Memo Guardian, theft evidence reporting, and interactive security micro-checks for Pi Network.",
+    "Bilingual Pi Browser security shield for wallets, links, and Memos with live chain checks and unique-reporter intelligence.",
 };
 
 export default function RootLayout({
@@ -14,18 +14,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="ar" dir="rtl">
-      <head>
-        <script src="https://sdk.minepi.com/pi-sdk.js" async />
-      </head>
-      <body
-        style={{
-          margin: 0,
-          backgroundColor: "#f3f4f6",
-          color: "#111827",
-          fontFamily:
-            'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-        }}
-      >
+      <body style={{ margin: 0, padding: 0 }}>
+        <Script
+          src="https://sdk.minepi.com/pi-sdk.js"
+          strategy="beforeInteractive"
+        />
         {children}
       </body>
     </html>
