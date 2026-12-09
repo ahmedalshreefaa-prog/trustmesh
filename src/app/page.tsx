@@ -588,6 +588,7 @@ export default function HomePage() {
         summary: summary.trim(),
         reporterUsername: user?.username || "guest_preview",
         reporterUid: user?.uid || "preview-session",
+        authToken: user?.accessToken,
       }),
     }).catch(() => {
       // الإبقاء على التحديث الفوري في الواجهة
