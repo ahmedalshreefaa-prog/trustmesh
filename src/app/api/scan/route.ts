@@ -13,14 +13,10 @@ const DEFAULT_REGISTRY: RegistryTargetInput[] = [
   {
     target: "GCK7...49PQ",
     reportersCount: 4,
-    reasonAr: "بلاغات متعددة عن إرسال تحويلات صغيرة مع روابط Memo احتيالية.",
-    reasonEn: "Multiple reports of micro-transfers paired with phishing Memo links.",
   },
   {
     target: "https://pi-claim-bonus.example",
     reportersCount: 7,
-    reasonAr: "نطاق يستخدم عبارات مطالبة مكافآت وهمية لاستدراج المستخدمين.",
-    reasonEn: "Domain uses fake reward claim lures commonly seen in phishing.",
   },
 ];
 
