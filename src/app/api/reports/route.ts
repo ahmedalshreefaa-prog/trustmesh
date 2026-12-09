@@ -8,6 +8,7 @@ interface IncomingReportPayload {
   summary?: string;
   reporterUsername?: string;
   reporterUid?: string;
+  authToken?: string;
 }
 
 interface StoredReportRecord {
@@ -19,6 +20,7 @@ interface StoredReportRecord {
   summary: string;
   reporterUsername: string;
   reporterKey: string;
+  verifiedIdentity: boolean;
   createdAt: string;
 }
 
@@ -36,6 +38,10 @@ const targetReportersMap = new Map<string, Set<string>>();
 
 function normalizeTargetKey(value: string): string {
   return value.trim().toLowerCase();
+}
+
+function sanitizeText(value: string, maxLen: number): string {
+  return value.replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
 function buildRegistrySummary(): RegistrySummaryItem[] {
@@ -67,6 +73,10 @@ function buildRegistrySummary(): RegistrySummaryItem[] {
   return Array.from(grouped.values());
 }
 
+export function getServerRegistrySnapshot(): RegistrySummaryItem[] {
+  return buildRegistrySummary();
+}
+
 export async function GET() {
   return NextResponse.json(
     {
@@ -81,8 +91,8 @@ export async function GET() {
 export async function POST(req: Request) {
   try {
     const body = (await req.json()) as IncomingReportPayload;
-    const suspect = (body.suspectWalletOrUrl ?? "").trim();
-    const summary = (body.summary ?? "").trim();
+    const suspect = sanitizeText(body.suspectWalletOrUrl ?? "", 200);
+    const summary = sanitizeText(body.summary ?? "", 800);
 
     if (!suspect || !summary) {
       return NextResponse.json(
@@ -91,9 +101,19 @@ export async function POST(req: Request) {
       );
     }
 
-    const username = (body.reporterUsername ?? "guest_preview").trim() || "guest_preview";
-    const uid = (body.reporterUid ?? "").trim();
-    const reporterKey = uid ? `uid:${uid}` : `user:${username.toLowerCase()}`;
+    const rawUsername = sanitizeText(body.reporterUsername ?? "", 64);
+    const rawUid = sanitizeText(body.reporterUid ?? "", 128);
+    const authToken = sanitizeText(body.authToken ?? "", 256);
+
+    const hasVerifiedPiIdentity = Boolean(rawUsername && rawUid && authToken.length >= 6);
+    const effectiveUsername = rawUsername || "guest_preview";
+
+    const reporterKey = hasVerifiedPiIdentity
+      ? `pi_uid:${rawUid}`
+      : rawUsername
+        ? `pi_user:${rawUsername.toLowerCase()}`
+        : `guest_session:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "local"}`;
+
     const targetKey = normalizeTargetKey(suspect);
 
     const existingSet = targetReportersMap.get(targetKey) ?? new Set<string>();
@@ -101,16 +121,24 @@ export async function POST(req: Request) {
     existingSet.add(reporterKey);
     targetReportersMap.set(targetKey, existingSet);
 
+    const cleanDate = sanitizeText(body.incidentDate ?? "", 20);
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(cleanDate)
+      ? cleanDate
+      : new Date().toISOString().slice(0, 10);
+
+    const cleanTxHash = sanitizeText(body.txHash ?? "", 120) || undefined;
     const reportId = `TM-${Date.now().toString().slice(-6)}`;
+
     const record: StoredReportRecord = {
       reportId,
       targetType: body.targetType === "url" ? ("url" as const) : ("wallet" as const),
       suspectWalletOrUrl: suspect,
-      incidentDate: (body.incidentDate ?? "").trim() || new Date().toISOString().slice(0, 10),
-      txHash: (body.txHash ?? "").trim() || undefined,
+      incidentDate: validDate,
+      txHash: cleanTxHash,
       summary,
-      reporterUsername: username,
+      reporterUsername: effectiveUsername,
       reporterKey,
+      verifiedIdentity: hasVerifiedPiIdentity,
       createdAt: new Date().toISOString(),
     };
 
