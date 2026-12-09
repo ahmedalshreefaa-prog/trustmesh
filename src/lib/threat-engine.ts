@@ -5,55 +5,50 @@ export interface RegistryTargetInput {
   reportersCount: number;
 }
 
-export function evaluateCombinedTransaction(params: {
+export interface EvaluateTransactionInput {
   walletOrUrl: string;
   memoText: string;
   registry: RegistryTargetInput[];
   isAr: boolean;
-}): {
+}
+
+export interface EvaluatedTransactionOutput {
   result: ThreatScanResult;
   safetyScore: number;
   reportersMatched: number;
-} {
-  const targetClean = params.walletOrUrl.trim();
-  const memoClean = params.memoText.trim();
-  const targetLower = targetClean.toLowerCase();
-  const memoLower = memoClean.toLowerCase();
+}
 
-  let riskScore = 10;
-  const reasons: string[] = [];
-  let reportersMatched = 0;
-
-  const matchedFlag = params.registry.find(
-    (item) =>
-      targetLower &&
-      (item.target.toLowerCase() === targetLower ||
-        targetLower.includes(item.target.toLowerCase()))
-  );
-
-  if (matchedFlag) {
-    reportersMatched = matchedFlag.reportersCount;
-    riskScore += 75;
-    reasons.push(
-      params.isAr
-        ? `الهدف مسجل في قائمة البلاغات (${matchedFlag.reportersCount} رائد أبلغوا عليه).`
-        : `Target matches reported registry (${matchedFlag.reportersCount} reporter(s)).`
-    );
+function detectTargetType(value: string): "wallet" | "url" | "memo" {
+  const trimmed = value.trim();
+  if (/^https?:\/\//i.test(trimmed) || /\.[a-z]{2,}(\/|$)/i.test(trimmed)) {
+    return "url";
   }
+  if (/^G[A-Z2-7]{10,55}$/.test(trimmed) || trimmed.includes("...")) {
+    return "wallet";
+  }
+  return "memo";
+}
 
-  if (!targetClean && !memoClean) {
+export function evaluateCombinedTransaction(
+  input: EvaluateTransactionInput
+): EvaluatedTransactionOutput {
+  const cleanTarget = input.walletOrUrl.trim();
+  const cleanMemo = input.memoText.trim();
+  const isAr = input.isAr;
+
+  const combinedText = `${cleanTarget} ${cleanMemo}`.trim();
+  if (!combinedText) {
     return {
       result: {
-        target: params.isAr ? "مدخل فارغ" : "Empty input",
-        targetType: "url",
+        target: isAr ? "غير محدد" : "Unspecified",
+        targetType: "memo",
         riskLevel: "unknown",
-        score: 0,
+        score: 50,
         reasons: [
-          params.isAr
-            ? "أدخل عنوان محفظة أو رابطاً أو نص Memo للتحقق قبل المعاملة."
+          isAr
+            ? "أدخل عنوان محفظة أو رابطاً أو نص Memo للتحقق قبل التنفيذ."
             : "Enter a wallet address, URL, or Memo text to check before transacting.",
         ],
-        cached: false,
         checkedAt: new Date().toISOString(),
       },
       safetyScore: 50,
@@ -61,95 +56,89 @@ export function evaluateCombinedTransaction(params: {
     };
   }
 
-  if (
-    targetLower.includes("claim") ||
-    targetLower.includes("free-pi") ||
-    targetLower.includes("verify-wallet") ||
-    targetLower.includes("airdrop") ||
-    targetLower.includes("passphrase") ||
-    targetLower.includes("seed")
-  ) {
-    riskScore += 60;
+  let riskScore = 10;
+  const reasons: string[] = [];
+  let reportersMatched = 0;
+
+  const matchedRegistry = cleanTarget
+    ? input.registry.find(
+        (item) =>
+          item.target.toLowerCase() === cleanTarget.toLowerCase() ||
+          cleanTarget.toLowerCase().includes(item.target.toLowerCase()) ||
+          (item.target.includes("...") &&
+            cleanTarget.toLowerCase().startsWith(item.target.split("...")[0].toLowerCase()))
+      )
+    : undefined;
+
+  if (matchedRegistry) {
+    reportersMatched = matchedRegistry.reportersCount;
+    const registryPenalty = Math.min(75, 45 + matchedRegistry.reportersCount * 5);
+    riskScore += registryPenalty;
     reasons.push(
-      params.isAr
-        ? "الرابط أو العنوان يحتوي على كلمات شائعة في صفحات التصيد أو انتحال التحقق."
-        : "Target contains keywords commonly used in phishing or fake verification pages."
-    );
-  } else if (targetLower.startsWith("http://")) {
-    riskScore += 25;
-    reasons.push(
-      params.isAr
-        ? "الرابط يستخدم HTTP غير المشفر بدلاً من HTTPS."
-        : "Link uses unencrypted HTTP instead of HTTPS."
+      isAr
+        ? `الهدف مسجل في سجل البلاغات (${matchedRegistry.reportersCount} رائد أبلغوا عنه).`
+        : `Target is present in the flagged registry (${matchedRegistry.reportersCount} reporter(s)).`
     );
   }
 
-  const hasUrlInMemo = /https?:\/\/|www\.|\.[a-z]{2,}\//i.test(memoClean);
-  const hasScamLureInMemo =
-    memoLower.includes("passphrase") ||
-    memoLower.includes("seed phrase") ||
-    memoLower.includes("claim bonus") ||
-    memoLower.includes("free pi") ||
-    memoLower.includes("unlock wallet") ||
-    memoLower.includes("مطالبة مكافأة") ||
-    memoLower.includes("ادخل الباسفريز") ||
-    memoLower.includes("كلمات السر");
+  const lowerAll = combinedText.toLowerCase();
 
-  if (hasScamLureInMemo) {
-    riskScore += 65;
+  if (/\bhttp:\/\//i.test(combinedText)) {
+    riskScore += 20;
     reasons.push(
-      params.isAr
-        ? "نص الـ Memo يحتوي على عبارة استدراج أو طلب بيانات/مكافآت مشبوهة."
-        : "Memo contains suspicious lure wording or sensitive credential/reward prompts."
+      isAr
+        ? "يحتوي على رابط HTTP غير مشفر بدلاً من HTTPS."
+        : "Contains an unencrypted HTTP link instead of HTTPS."
     );
-  } else if (hasUrlInMemo) {
+  }
+
+  if (/https?:\/\/|www\.|\.(xyz|top|click|shop|tk|ml|ga|cf|gq)\b/i.test(lowerAll)) {
+    riskScore += 30;
+    reasons.push(
+      isAr
+        ? "تم رصد رابط أو نطاق خارجي في المعاملة أو الـ Memo — تحقق جيداً قبل فتحه أو التحويل."
+        : "Detected an external link or domain in the target or Memo — verify carefully before acting."
+    );
+  }
+
+  if (
+    /(claim\s*(bonus|reward|pi|airdrop)|seed\s*phrase|passphrase|private\s*key|unlock\s*wallet|verify\s*account)/i.test(
+      lowerAll
+    )
+  ) {
     riskScore += 45;
     reasons.push(
-      params.isAr
-        ? "نص الـ Memo يحتوي على رابط خارجي — لا تضغط على روابط داخل الـ Memo من مصادر غير موثوقة."
-        : "Memo contains an external link — avoid clicking links inside transaction memos from unknown senders."
+      isAr
+        ? "تتضمن البيانات عبارات استدراج أو مطالبة شائعة في محاولات التصيد والاحتيال."
+        : "Includes claim/lure or credential-harvesting wording commonly seen in phishing."
     );
   }
 
   if (reasons.length === 0) {
     reasons.push(
-      params.isAr
-        ? "لا توجد بلاغات مسجلة ولا روابط أو عبارات استدراج مشبوهة في الـ Memo."
-        : "No flagged reports, suspicious links, or phishing prompts found in the Memo."
+      isAr
+        ? "لم تظهر مؤشرات تصيد أو روابط مشبوهة أو بلاغات مسجلة على هذا الإدخال."
+        : "No phishing lures, suspicious links, or registry reports matched this input."
     );
-    if (
-      targetClean &&
-      !targetClean.startsWith("G") &&
-      targetClean.length < 20 &&
-      !targetClean.startsWith("http")
-    ) {
-      riskScore += 20;
-      reasons.push(
-        params.isAr
-          ? "تنبيه: صيغة الإدخال قصيرة أو غير مكتملة — تأكد من صحة العنوان أو الرابط."
-          : "Note: Input looks short or incomplete — double-check the address or URL."
-      );
-    }
   }
 
-  const finalRiskScore = Math.min(100, Math.max(0, riskScore));
-  const safetyScore = Math.max(0, 100 - finalRiskScore);
+  const finalScore = Math.max(0, Math.min(100, riskScore));
+  const safetyScore = Math.max(0, 100 - finalScore);
 
-  let riskLevel: RiskLevel = "safe";
-  if (finalRiskScore >= 65) {
-    riskLevel = "malicious";
-  } else if (finalRiskScore >= 30) {
-    riskLevel = "suspicious";
-  }
+  const riskLevel: RiskLevel =
+    finalScore >= 70 ? "malicious" : finalScore >= 35 ? "suspicious" : "safe";
+
+  const targetType = detectTargetType(cleanTarget || cleanMemo);
 
   return {
     result: {
-      target: targetClean || memoClean,
-      targetType: targetClean.startsWith("G") && targetClean.length >= 20 ? "wallet" : "url",
+      target: cleanTarget || cleanMemo,
+      targetType,
       riskLevel,
-      score: finalRiskScore,
+      score: finalScore,
+      safetyScore,
+      reportersMatched,
       reasons,
-      cached: false,
       checkedAt: new Date().toISOString(),
     },
     safetyScore,
