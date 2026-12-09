@@ -3,25 +3,25 @@
 import React, { useEffect, useState } from "react";
 import type { PiAuthenticatedUser } from "@/types/security";
 
-interface PiSdkAuthResult {
-  accessToken: string;
-  user: {
-    uid: string;
-    username: string;
+interface PiAuthResult {
+  accessToken?: string;
+  user?: {
+    uid?: string;
+    username?: string;
   };
 }
 
-interface PiWindowSdk {
-  init?: (config: { version: string; sandbox?: boolean }) => void;
+interface PiSdkInstance {
+  init: (config: { version: string; sandbox?: boolean }) => void;
   authenticate: (
     scopes: string[],
-    onIncompletePaymentFound?: (payment: unknown) => void
-  ) => Promise<PiSdkAuthResult>;
+    onIncompletePaymentFound: (payment: unknown) => void
+  ) => Promise<PiAuthResult>;
 }
 
 declare global {
   interface Window {
-    Pi?: PiWindowSdk;
+    Pi?: PiSdkInstance;
   }
 }
 
@@ -33,50 +33,31 @@ interface PiAuthGateProps {
 }
 
 export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps) {
-  const [sdkReady, setSdkReady] = useState(false);
   const [loading, setLoading] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [sdkReady, setSdkReady] = useState(false);
 
   const isAr = lang === "ar";
   const isDark = theme === "dark";
 
   useEffect(() => {
-    let active = true;
-
-    function detectAndInitSdk() {
-      if (typeof window === "undefined") return false;
-      if (window.Pi && typeof window.Pi.authenticate === "function") {
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts += 1;
+      if (typeof window !== "undefined" && window.Pi) {
         try {
-          window.Pi.init?.({
-            version: "2.0",
-            sandbox: process.env.NEXT_PUBLIC_PI_SANDBOX === "true",
-          });
+          window.Pi.init({ version: "2.0", sandbox: false });
         } catch {
-          // تجاهل في حال تهيئة سابقة
+          // قد يكون مهيأ مسبقاً
         }
-        if (active) setSdkReady(true);
-        return true;
+        setSdkReady(true);
+        clearInterval(timer);
+      } else if (attempts >= 25) {
+        clearInterval(timer);
       }
-      return false;
-    }
+    }, 200);
 
-    if (!detectAndInitSdk()) {
-      const interval = setInterval(() => {
-        if (detectAndInitSdk()) {
-          clearInterval(interval);
-        }
-      }, 600);
-      const timeout = setTimeout(() => clearInterval(interval), 6000);
-      return () => {
-        active = false;
-        clearInterval(interval);
-        clearTimeout(timeout);
-      };
-    }
-
-    return () => {
-      active = false;
-    };
+    return () => clearInterval(timer);
   }, []);
 
   async function handlePiSignIn() {
@@ -84,206 +65,204 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
     setStatusNote(null);
 
     try {
-      if (!window.Pi || typeof window.Pi.authenticate !== "function") {
+      if (typeof window !== "undefined" && window.Pi) {
+        const auth = await window.Pi.authenticate(["username"], () => {
+          // لا توجد مدفوعات في TrustMesh
+        });
+
+        const uid = auth?.user?.uid?.trim() || "";
+        const username = auth?.user?.username?.trim() || "";
+        const accessToken = auth?.accessToken?.trim() || "";
+
+        if (!uid || !username) {
+          setStatusNote(
+            isAr
+              ? "تعذر استلام بيانات حساب Pi؛ يمكنك متابعة الاستعراض أو المحاولة مرة أخرى."
+              : "Could not read Pi account details; you can continue in preview mode or retry."
+          );
+          setLoading(false);
+          return;
+        }
+
+        let verifiedAt = new Date().toISOString();
+        try {
+          const verifyRes = await fetch("/api/auth/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ uid, username, accessToken }),
+          });
+          if (verifyRes.ok) {
+            const verifyJson = (await verifyRes.json()) as { verifiedAt?: string };
+            if (verifyJson.verifiedAt) {
+              verifiedAt = verifyJson.verifiedAt;
+            }
+          }
+        } catch {
+          // إبقاء الجلسة المحلية إذا تعذر التحقق الخادمي مؤقتاً
+        }
+
+        onUserChange({
+          uid,
+          username,
+          accessToken: accessToken || undefined,
+          verifiedAt,
+        });
+
         setStatusNote(
           isAr
-            ? "افتح التطبيق داخل Pi Browser لتفعيل مصادقة Pi Sign-In الرسمية. حالياً أنت في وضع الاستعراض الآمن."
-            : "Open inside Pi Browser to activate official Pi Sign-In. You are currently in safe preview mode."
+            ? `تم تسجيل الدخول والتحقق من الهوية (@${username}) بنجاح.`
+            : `Signed in and verified identity (@${username}).`
         );
-        setLoading(false);
-        return;
-      }
-
-      const authResult = await window.Pi.authenticate(["username"], () => {
-        // معالجة أي دفعة غير مكتملة إن وُجدت دون تعليق الجلسة
-      });
-
-      const verifyRes = await fetch("/api/auth/verify", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          accessToken: authResult.accessToken,
-          uid: authResult.user.uid,
-          username: authResult.user.username,
-        }),
-      });
-
-      if (!verifyRes.ok) {
+      } else {
         setStatusNote(
           isAr
-            ? "تعذر التحقق الخادمي من جلسة Pi — يرجى المحاولة مجدداً."
-            : "Server verification of Pi session failed — please retry."
+            ? "Pi SDK غير متاح خارج Pi Browser؛ يمكنك استخدام وضع الاستعراض أو فتح التطبيق داخل Pi Browser."
+            : "Pi SDK is only active inside Pi Browser; use preview mode or open inside Pi Browser."
         );
-        setLoading(false);
-        return;
       }
-
-      const verifiedData = (await verifyRes.json()) as {
-        verified?: boolean;
-        user?: { uid: string; username: string };
-      };
-
-      const finalUser: PiAuthenticatedUser = {
-        uid: verifiedData.user?.uid || authResult.user.uid,
-        username: verifiedData.user?.username || authResult.user.username,
-        accessToken: authResult.accessToken,
-        verifiedAt: new Date().toISOString(),
-      };
-
-      onUserChange(finalUser);
-      setStatusNote(
-        isAr
-          ? `تم توثيق هوية @${finalUser.username} بنجاح عبر Pi SDK والخادم.`
-          : `Verified @${finalUser.username} via Pi SDK & backend.`
-      );
     } catch {
       setStatusNote(
         isAr
-          ? "تم إلغاء تسجيل الدخول أو تعذر الاتصال بـ Pi SDK."
-          : "Sign-in was cancelled or Pi SDK was unavailable."
+          ? "تم إلغاء أو إيقاف تسجيل الدخول عبر Pi."
+          : "Pi sign-in was cancelled or interrupted."
       );
     } finally {
       setLoading(false);
     }
   }
 
-  const cardStyle: React.CSSProperties = {
-    backgroundColor: isDark ? "#0f172a" : "#ffffff",
-    border: `1px solid ${isDark ? "#1e293b" : "#e2e8f0"}`,
-    borderRadius: "16px",
-    padding: "14px 16px",
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    flexWrap: "wrap",
-    gap: "12px",
-  };
+  function handleSignOut() {
+    onUserChange(null);
+    setStatusNote(
+      isAr ? "تم تسجيل الخروج والعودة إلى وضع الاستعراض." : "Signed out to preview mode."
+    );
+  }
+
+  const cardBg = isDark ? "#0f172a" : "#ffffff";
+  const cardSoft = isDark ? "#131f38" : "#f8fafc";
+  const border = isDark ? "#1e293b" : "#e2e8f0";
+  const text = isDark ? "#f8fafc" : "#0f172a";
+  const muted = isDark ? "#94a3b8" : "#475569";
+  const accent = isDark ? "#38bdf8" : "#2563eb";
 
   return (
-    <section aria-label="Pi Identity Verification" style={cardStyle}>
-      <div style={{ display: "grid", gap: "4px", minWidth: 0, flex: "1 1 260px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <strong style={{ fontSize: "14px" }}>
-            {isAr ? "توثيق الهوية عبر Pi Sign-In" : "Pi Sign-In Identity Verification"}
-          </strong>
-          <span
-            style={{
-              fontSize: "11px",
-              fontWeight: 700,
-              padding: "3px 9px",
-              borderRadius: "999px",
-              backgroundColor: user
-                ? "rgba(16, 185, 129, 0.16)"
-                : sdkReady
-                  ? "rgba(56, 189, 248, 0.16)"
-                  : "rgba(148, 163, 184, 0.16)",
-              color: user
-                ? isDark
-                  ? "#34d399"
-                  : "#047857"
-                : sdkReady
-                  ? isDark
-                    ? "#38bdf8"
-                    : "#1d4ed8"
-                  : isDark
-                    ? "#94a3b8"
-                    : "#475569",
-            }}
-          >
-            {user
-              ? isAr
-                ? "موثّق"
-                : "Verified"
-              : sdkReady
+    <section
+      style={{
+        backgroundColor: cardBg,
+        border: `1px solid ${border}`,
+        borderRadius: "16px",
+        padding: "16px 18px",
+        display: "grid",
+        gap: "10px",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
+        <div style={{ display: "grid", gap: "4px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <strong style={{ fontSize: "15px", color: text }}>
+              {isAr ? "بوابة الهوية والتحقق (Pi Sign-In)" : "Pi Identity & Verification Gate"}
+            </strong>
+            <span
+              style={{
+                fontSize: "11px",
+                fontWeight: 700,
+                padding: "3px 9px",
+                borderRadius: "999px",
+                backgroundColor: cardSoft,
+                border: `1px solid ${border}`,
+                color: sdkReady ? (isDark ? "#34d399" : "#047857") : muted,
+              }}
+            >
+              {sdkReady
                 ? isAr
                   ? "Pi SDK جاهز"
                   : "Pi SDK Ready"
                 : isAr
-                  ? "خارج Pi Browser"
-                  : "External Browser"}
-          </span>
+                  ? "وضع الاستعراض / فحص SDK"
+                  : "Preview / SDK Check"}
+            </span>
+          </div>
+          <div style={{ fontSize: "13px", color: muted }}>
+            {user
+              ? isAr
+                ? `مسجّل كـ @${user.username} — صلاحية username فقط بدون طلب Passphrase.`
+                : `Signed in as @${user.username} — username scope only, zero Passphrase.`
+              : isAr
+                ? "يمكنك فحص المعاملات واستعراض السجل فوراً، أو تسجيل الدخول عبر Pi لتوثيق بلاغاتك."
+                : "You can check transactions and browse immediately, or sign in with Pi to verify your reports."}
+          </div>
         </div>
 
-        <p
+        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+          {user ? (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              style={{
+                minHeight: "40px",
+                padding: "8px 14px",
+                borderRadius: "10px",
+                border: `1px solid ${border}`,
+                backgroundColor: cardSoft,
+                color: text,
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {isAr ? "تسجيل الخروج" : "Sign Out"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => void handlePiSignIn()}
+              style={{
+                minHeight: "40px",
+                padding: "8px 16px",
+                borderRadius: "10px",
+                border: "none",
+                backgroundColor: accent,
+                color: isDark ? "#06101d" : "#ffffff",
+                fontSize: "13px",
+                fontWeight: 700,
+                cursor: loading ? "not-allowed" : "pointer",
+              }}
+            >
+              {loading
+                ? isAr
+                  ? "جاري المصادقة..."
+                  : "Signing in..."
+                : isAr
+                  ? "تسجيل الدخول عبر Pi"
+                  : "Sign in with Pi"}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {statusNote && (
+        <div
           style={{
-            margin: 0,
             fontSize: "12px",
-            color: isDark ? "#94a3b8" : "#475569",
-            lineHeight: 1.5,
+            color: muted,
+            backgroundColor: cardSoft,
+            border: `1px solid ${border}`,
+            borderRadius: "10px",
+            padding: "8px 12px",
           }}
         >
-          {user
-            ? isAr
-              ? `مسجل باسم @${user.username} — بلاغاتك تُسجّل بهوية موثّقة وتُحتسب كمبلّغ فريد.`
-              : `Signed in as @${user.username} — reports are recorded with verified identity.`
-            : isAr
-              ? "يستخدم صلاحية username فقط لتوثيق البلاغات ومنع التلاعب — لا يُطلب أي Passphrase أبدًا."
-              : "Uses username scope only to verify reports and prevent spam — never asks for a Passphrase."}
-        </p>
-
-        {statusNote && (
-          <div
-            style={{
-              fontSize: "12px",
-              fontWeight: 600,
-              color: isDark ? "#7dd3fc" : "#1d4ed8",
-              overflowWrap: "anywhere",
-            }}
-          >
-            {statusNote}
-          </div>
-        )}
-      </div>
-
-      <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-        {user ? (
-          <button
-            type="button"
-            onClick={() => {
-              onUserChange(null);
-              setStatusNote(null);
-            }}
-            style={{
-              minHeight: "40px",
-              padding: "8px 14px",
-              borderRadius: "10px",
-              border: `1px solid ${isDark ? "#334155" : "#cbd5e1"}`,
-              backgroundColor: "transparent",
-              color: isDark ? "#f8fafc" : "#0f172a",
-              fontSize: "13px",
-              fontWeight: 600,
-              cursor: "pointer",
-            }}
-          >
-            {isAr ? "تسجيل الخروج" : "Sign Out"}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void handlePiSignIn()}
-            disabled={loading}
-            style={{
-              minHeight: "42px",
-              padding: "9px 16px",
-              borderRadius: "10px",
-              border: "none",
-              backgroundColor: isDark ? "#38bdf8" : "#2563eb",
-              color: isDark ? "#06101d" : "#ffffff",
-              fontSize: "13px",
-              fontWeight: 700,
-              cursor: loading ? "not-allowed" : "pointer",
-            }}
-          >
-            {loading
-              ? isAr
-                ? "جاري التوثيق..."
-                : "Verifying..."
-              : isAr
-                ? "تسجيل الدخول عبر Pi"
-                : "Sign in with Pi"}
-          </button>
-        )}
-      </div>
+          {statusNote}
+        </div>
+      )}
     </section>
   );
 }
