@@ -19,6 +19,16 @@ interface PiSdkInstance {
   ) => Promise<PiAuthResult>;
 }
 
+interface VerifyApiResponse {
+  verified?: boolean;
+  source?: "pi-platform-api" | "token-session-check";
+  error?: string;
+  user?: {
+    uid?: string;
+    username?: string;
+  };
+}
+
 interface PiAuthGateProps {
   user: PiAuthenticatedUser | null;
   onUserChange: (user: PiAuthenticatedUser | null) => void;
@@ -31,10 +41,26 @@ function getPiSdk(): PiSdkInstance | undefined {
   return (window as unknown as { Pi?: PiSdkInstance }).Pi;
 }
 
+function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+    promise
+      .then((val) => {
+        clearTimeout(timer);
+        resolve(val);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
 export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps) {
   const [loading, setLoading] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [sdkReady, setSdkReady] = useState(false);
+  const [verifySource, setVerifySource] = useState<string | null>(null);
 
   const isAr = lang === "ar";
   const isDark = theme === "dark";
@@ -45,7 +71,7 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
       attempts += 1;
       const piSdk = getPiSdk();
 
-      if (piSdk) {
+      if (piSdk && typeof piSdk.authenticate === "function") {
         try {
           piSdk.init({ version: "2.0", sandbox: false });
         } catch {
@@ -62,73 +88,101 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
   }, []);
 
   async function handlePiSignIn() {
+    if (loading) return;
     setLoading(true);
     setStatusNote(null);
 
     try {
       const piSdk = getPiSdk();
 
-      if (piSdk) {
-        const auth = await piSdk.authenticate(["username"], () => {
-          // لا توجد مدفوعات في TrustMesh
-        });
-
-        const uid = auth?.user?.uid?.trim() || "";
-        const username = auth?.user?.username?.trim() || "";
-        const accessToken = auth?.accessToken?.trim() || "";
-
-        if (!uid || !username) {
-          setStatusNote(
-            isAr
-              ? "تعذر استلام بيانات حساب Pi؛ يمكنك متابعة الاستعراض أو المحاولة مرة أخرى."
-              : "Could not read Pi account details; you can continue in preview mode or retry."
-          );
-          setLoading(false);
-          return;
-        }
-
-        let verifiedAt = new Date().toISOString();
-        try {
-          const verifyRes = await fetch("/api/auth/verify", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ uid, username, accessToken }),
-          });
-          if (verifyRes.ok) {
-            const verifyJson = (await verifyRes.json()) as { verifiedAt?: string };
-            if (verifyJson.verifiedAt) {
-              verifiedAt = verifyJson.verifiedAt;
-            }
-          }
-        } catch {
-          // إبقاء الجلسة المحلية إذا تعذر التحقق الخادمي مؤقتاً
-        }
-
-        onUserChange({
-          uid,
-          username,
-          accessToken: accessToken || undefined,
-          verifiedAt,
-        });
-
+      if (!piSdk || typeof piSdk.authenticate !== "function") {
         setStatusNote(
           isAr
-            ? `تم تسجيل الدخول والتحقق من الهوية (@${username}) بنجاح.`
-            : `Signed in and verified identity (@${username}).`
+            ? "متصفح Pi غير مكتشف حالياً. افتح الرابط داخل Pi Browser لتسجيل الدخول الحي، أو أكمل الفحص مباشرة في وضع الاستعراض."
+            : "Pi Browser SDK not detected. Open inside Pi Browser for live sign-in, or continue checking in preview mode."
+        );
+        return;
+      }
+
+      try {
+        piSdk.init({ version: "2.0", sandbox: false });
+      } catch {
+        // تجاهل إذا كان مهيأ مسبقاً
+      }
+
+      const auth = await withTimeout(
+        piSdk.authenticate(["username"], () => {
+          // لا توجد مدفوعات في TrustMesh
+        }),
+        12000,
+        "PI_AUTH_TIMEOUT"
+      );
+
+      const rawUid = auth?.user?.uid?.trim() || "";
+      const rawUsername = auth?.user?.username?.trim() || "";
+      const accessToken = auth?.accessToken?.trim() || "";
+
+      if (!rawUid || !rawUsername || !accessToken) {
+        setStatusNote(
+          isAr
+            ? "لم يُرجع Pi SDK بيانات الحساب أو رمز التحقق الكامل. تأكد من فتح التطبيق داخل Pi Browser والموافقة على الصلاحية."
+            : "Pi SDK did not return complete account details or access token. Ensure you are inside Pi Browser and approve the permission."
+        );
+        return;
+      }
+
+      const verifyRes = await fetch("/api/auth/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          uid: rawUid,
+          username: rawUsername,
+          accessToken,
+        }),
+      });
+
+      const verifyJson = (await verifyRes.json()) as VerifyApiResponse;
+
+      if (!verifyRes.ok || !verifyJson.verified || !verifyJson.user?.uid || !verifyJson.user?.username) {
+        setStatusNote(
+          isAr
+            ? `فشل التحقق الخادمي من جلسة Pi: ${verifyJson.error || "رمز غير صالح"}`
+            : `Server verification of Pi session failed: ${verifyJson.error || "Invalid token"}`
+        );
+        return;
+      }
+
+      const verifiedAt = new Date().toISOString();
+      const sourceLabel = verifyJson.source || "pi-platform-api";
+      setVerifySource(sourceLabel);
+
+      onUserChange({
+        uid: verifyJson.user.uid,
+        username: verifyJson.user.username,
+        accessToken,
+        verifiedAt,
+      });
+
+      setStatusNote(
+        isAr
+          ? `تم توثيق الهوية بنجاح (@${verifyJson.user.username}) عبر ${sourceLabel === "pi-platform-api" ? "خوادم Pi الرسمية" : "فحص الجلسة"}.`
+          : `Identity verified (@${verifyJson.user.username}) via ${sourceLabel}.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "PI_AUTH_TIMEOUT") {
+        setStatusNote(
+          isAr
+            ? "انتهت مهلة انتظار استجابة Pi Browser (12 ثانية). تأكد من فتح الرابط من داخل Pi Browser وأن التطبيق مسجّل على Pi Developer Portal."
+            : "Pi Browser authentication timed out (12s). Ensure the link is opened inside Pi Browser and registered on Pi Developer Portal."
         );
       } else {
         setStatusNote(
           isAr
-            ? "Pi SDK غير متاح خارج Pi Browser؛ يمكنك استخدام وضع الاستعراض أو فتح التطبيق داخل Pi Browser."
-            : "Pi SDK is only active inside Pi Browser; use preview mode or open inside Pi Browser."
+            ? "تم إلغاء نافذة تسجيل الدخول أو تعذّر الاتصال بـ Pi SDK."
+            : "Sign-in prompt was cancelled or Pi SDK could not complete authentication."
         );
       }
-    } catch {
-      setStatusNote(
-        isAr
-          ? "تم إلغاء أو إيقاف تسجيل الدخول عبر Pi."
-          : "Pi sign-in was cancelled or interrupted."
-      );
     } finally {
       setLoading(false);
     }
@@ -136,6 +190,7 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
 
   function handleSignOut() {
     onUserChange(null);
+    setVerifySource(null);
     setStatusNote(
       isAr ? "تم تسجيل الخروج والعودة إلى وضع الاستعراض." : "Signed out to preview mode."
     );
@@ -186,12 +241,32 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
             >
               {sdkReady
                 ? isAr
-                  ? "Pi SDK جاهز"
-                  : "Pi SDK Ready"
+                  ? "Pi SDK متصل"
+                  : "Pi SDK Connected"
                 : isAr
-                  ? "وضع الاستعراض / فحص SDK"
-                  : "Preview / SDK Check"}
+                  ? "خارج Pi Browser (وضع استعراض)"
+                  : "Outside Pi Browser (Preview)"}
             </span>
+            {user && verifySource && (
+              <span
+                style={{
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  padding: "3px 9px",
+                  borderRadius: "999px",
+                  backgroundColor: "rgba(16, 185, 129, 0.14)",
+                  color: isDark ? "#34d399" : "#047857",
+                }}
+              >
+                {verifySource === "pi-platform-api"
+                  ? isAr
+                    ? "موثق عبر Pi API"
+                    : "Pi API Verified"
+                  : isAr
+                    ? "تحقق الجلسة"
+                    : "Session Checked"}
+              </span>
+            )}
           </div>
           <div style={{ fontSize: "13px", color: muted }}>
             {user
