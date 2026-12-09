@@ -31,6 +31,10 @@ export function isStellarLikeWallet(address: string): boolean {
   return /^G[A-Z2-7]{55}$/.test(trimmed);
 }
 
+export function isValidPiWalletAddress(address: string): boolean {
+  return isStellarLikeWallet(address);
+}
+
 function detectSuspiciousMemo(memo: string | null, isAr: boolean): string | null {
   if (!memo || !memo.trim()) return null;
   const lower = memo.toLowerCase();
