@@ -47,7 +47,15 @@ function detectSuspiciousMemo(memo: string | null, isAr: boolean): string | null
   return null;
 }
 
-async function fetchWithTimeout(url: string, init?: RequestInit, timeoutMs = 4500): Promise<Response> {
+function normalizeAssetType(rawType: unknown): "native" | "custom" {
+  return rawType === "custom" ? "custom" : "native";
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 4500
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -85,7 +93,9 @@ export async function inspectWalletOnChain(
     const cleanBase = base.replace(/\/+$/, "");
     try {
       if (isValidWallet) {
-        const accRes = await fetchWithTimeout(`${cleanBase}/accounts/${encodeURIComponent(wallet)}`);
+        const accRes = await fetchWithTimeout(
+          `${cleanBase}/accounts/${encodeURIComponent(wallet)}`
+        );
         horizonReachable = true;
         horizonEndpointUsed = cleanBase;
 
@@ -109,6 +119,7 @@ export async function inspectWalletOnChain(
                     id: string;
                     created_at: string;
                     source_account: string;
+                    asset_type?: string;
                     memo?: string;
                     memo_type?: string;
                   }>;
@@ -123,7 +134,7 @@ export async function inspectWalletOnChain(
                   createdAt: tx.created_at,
                   fromAccount: tx.source_account,
                   amount: "On-chain tx",
-                  assetType: "native",
+                  assetType: normalizeAssetType(tx.asset_type),
                   memo: memoStr,
                   suspiciousReason: detectSuspiciousMemo(memoStr, isAr),
                 };
