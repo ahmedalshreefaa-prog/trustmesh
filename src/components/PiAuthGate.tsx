@@ -21,7 +21,13 @@ interface PiSdkInstance {
 
 declare global {
   interface Window {
-    Pi?: PiSdkInstance;
+    Pi?: {
+      init: (config: { version: string; sandbox?: boolean }) => void;
+      authenticate: (
+        scopes: string[],
+        onIncompletePaymentFound: (payment: unknown) => void
+      ) => Promise<PiAuthResult>;
+    };
   }
 }
 
@@ -44,9 +50,12 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
     let attempts = 0;
     const timer = setInterval(() => {
       attempts += 1;
-      if (typeof window !== "undefined" && window.Pi) {
+      const piSdk: PiSdkInstance | undefined =
+        typeof window !== "undefined" ? window.Pi : undefined;
+
+      if (piSdk) {
         try {
-          window.Pi.init({ version: "2.0", sandbox: false });
+          piSdk.init({ version: "2.0", sandbox: false });
         } catch {
           // قد يكون مهيأ مسبقاً
         }
@@ -65,8 +74,11 @@ export function PiAuthGate({ user, onUserChange, lang, theme }: PiAuthGateProps)
     setStatusNote(null);
 
     try {
-      if (typeof window !== "undefined" && window.Pi) {
-        const auth = await window.Pi.authenticate(["username"], () => {
+      const piSdk: PiSdkInstance | undefined =
+        typeof window !== "undefined" ? window.Pi : undefined;
+
+      if (piSdk) {
+        const auth = await piSdk.authenticate(["username"], () => {
           // لا توجد مدفوعات في TrustMesh
         });
 
