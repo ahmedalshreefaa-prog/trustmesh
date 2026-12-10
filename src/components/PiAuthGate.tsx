@@ -2,17 +2,15 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
+import type { PiAuthenticatedUser, ReporterProfileSummary } from "@/types/security";
 
-export interface PiAuthenticatedSession {
-  accessToken: string;
-  uid: string;
-  username: string;
-}
-
-interface PiAuthGateProps {
-  isAr?: boolean;
-  onAuthenticated: (session: PiAuthenticatedSession) => void;
-  onContinueGuest?: () => void;
+export interface PiAuthGateProps {
+  user?: PiAuthenticatedUser | null;
+  onUserChange?: React.Dispatch<React.SetStateAction<PiAuthenticatedUser | null>>;
+  onSdkEnvironmentChange?: (inPiBrowser: boolean) => void;
+  myProfile?: ReporterProfileSummary | null;
+  lang?: string;
+  theme?: string;
 }
 
 interface PiSdkInstance {
@@ -35,15 +33,28 @@ function getPiSdk(): PiSdkInstance | undefined {
 }
 
 export function PiAuthGate({
-  isAr = true,
-  onAuthenticated,
-  onContinueGuest,
+  user = null,
+  onUserChange,
+  onSdkEnvironmentChange,
+  myProfile = null,
+  lang = "ar",
+  theme = "dark",
 }: PiAuthGateProps) {
-  const [sdkReady, setSdkReady] = useState(false);
+  const isAr = !String(lang).toLowerCase().startsWith("en");
+  const isLight = String(theme).toLowerCase() === "light";
+
+  const [inPiBrowser, setInPiBrowser] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    const notifyEnv = (detected: boolean) => {
+      setInPiBrowser(detected);
+      if (onSdkEnvironmentChange) {
+        onSdkEnvironmentChange(detected);
+      }
+    };
+
     const existingPi = getPiSdk();
     if (existingPi) {
       try {
@@ -51,9 +62,13 @@ export function PiAuthGate({
       } catch {
         // Ignore duplicate init warnings
       }
-      setSdkReady(true);
+      notifyEnv(true);
       return;
     }
+
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const uaLooksLikePi = /PiBrowser/i.test(ua);
+    notifyEnv(uaLooksLikePi);
 
     const scriptId = "pi-sdk-script";
     const existingScript = document.getElementById(
@@ -69,7 +84,7 @@ export function PiAuthGate({
           } catch {
             // Ignore duplicate init warnings
           }
-          setSdkReady(true);
+          notifyEnv(true);
         }
       });
       return;
@@ -87,14 +102,14 @@ export function PiAuthGate({
         } catch {
           // Ignore duplicate init warnings
         }
-        setSdkReady(true);
+        notifyEnv(true);
       }
     };
     script.onerror = () => {
-      setSdkReady(false);
+      notifyEnv(false);
     };
     document.head.appendChild(script);
-  }, []);
+  }, [onSdkEnvironmentChange]);
 
   async function handlePiSignIn() {
     setErrorMsg(null);
@@ -121,7 +136,13 @@ export function PiAuthGate({
         throw new Error("Missing Pi authentication token or user ID.");
       }
 
-      onAuthenticated({ accessToken, uid, username });
+      if (onUserChange) {
+        onUserChange({
+          uid,
+          username,
+          accessToken,
+        });
+      }
     } catch {
       setErrorMsg(
         isAr
@@ -133,91 +154,144 @@ export function PiAuthGate({
     }
   }
 
+  function handleSignOut() {
+    setErrorMsg(null);
+    if (onUserChange) {
+      onUserChange(null);
+    }
+  }
+
   return (
     <div
       dir={isAr ? "rtl" : "ltr"}
       style={{
-        border: "1px solid rgba(148, 163, 184, 0.25)",
+        border: isLight
+          ? "1px solid rgba(15, 23, 42, 0.14)"
+          : "1px solid rgba(148, 163, 184, 0.25)",
         borderRadius: "16px",
-        padding: "20px",
-        background: "rgba(15, 23, 42, 0.72)",
-        maxWidth: "520px",
-        margin: "0 auto",
+        padding: "18px",
+        background: isLight
+          ? "rgba(255, 255, 255, 0.92)"
+          : "rgba(15, 23, 42, 0.72)",
+        color: isLight ? "#0f172a" : "#f8fafc",
       }}
     >
-      <h2 style={{ margin: "0 0 8px", fontSize: "18px", fontWeight: 700 }}>
-        {isAr
-          ? "تسجيل الدخول الآمن عبر Pi Network"
-          : "Zero-Passphrase Pi Network Sign-In"}
-      </h2>
-      <p style={{ margin: "0 0 16px", fontSize: "13px", opacity: 0.88 }}>
-        {isAr
-          ? "لن يُطلب منك إدخال عبارة المرور (24 كلمة) أو أي مفاتيح خاصة نهائياً. يتم التحقق عبر Pi SDK الرسمي."
-          : "Your 24-word passphrase or private keys will never be requested. Authentication runs via the official Pi SDK."}
-      </p>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: "12px",
+          flexWrap: "wrap",
+        }}
+      >
+        <div>
+          <h3 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: 700 }}>
+            {user
+              ? isAr
+                ? `مرحباً، @${user.username}`
+                : `Connected as @${user.username}`
+              : isAr
+                ? "حساب Pi Network (بدون عبارة مرور)"
+                : "Pi Network Account (Zero-Passphrase)"}
+          </h3>
+          <p style={{ margin: 0, fontSize: "12px", opacity: 0.82 }}>
+            {user
+              ? isAr
+                ? `هوية موثقة عبر Pi SDK • ${
+                    myProfile
+                      ? `${myProfile.alias} (الموثوقية: ${myProfile.credibilityScore}/100)`
+                      : "جاهز لتقديم البلاغات"
+                  }`
+                : `Verified via Pi SDK • ${
+                    myProfile
+                      ? `${myProfile.alias} (Credibility: ${myProfile.credibilityScore}/100)`
+                      : "Ready to submit reports"
+                  }`
+              : isAr
+                ? "سجّل دخولك عبر Pi SDK لتقديم البلاغات وإدارة سجل موثوقيتك دون إدخال عبارة المرور أبداً."
+                : "Sign in with Pi SDK to file reports and track credibility without ever entering your passphrase."}
+          </p>
+        </div>
 
-      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-        <button
-          type="button"
-          onClick={handlePiSignIn}
-          disabled={loading}
-          style={{
-            flex: "1 1 200px",
-            padding: "11px 16px",
-            borderRadius: "10px",
-            border: "none",
-            fontWeight: 700,
-            fontSize: "14px",
-            cursor: loading ? "not-allowed" : "pointer",
-            background: "#eab308",
-            color: "#0f172a",
-          }}
-        >
-          {loading
-            ? isAr
-              ? "جاري التحقق..."
-              : "Authenticating..."
-            : isAr
-              ? "دخول عبر Pi Network"
-              : "Sign in with Pi"}
-        </button>
-
-        {onContinueGuest && (
-          <button
-            type="button"
-            onClick={onContinueGuest}
+        <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+          <span
             style={{
-              padding: "11px 14px",
-              borderRadius: "10px",
-              border: "1px solid rgba(148, 163, 184, 0.35)",
-              background: "transparent",
-              color: "inherit",
-              fontSize: "13px",
-              cursor: "pointer",
+              fontSize: "11px",
+              padding: "4px 10px",
+              borderRadius: "999px",
+              background: inPiBrowser
+                ? "rgba(34, 197, 94, 0.16)"
+                : "rgba(234, 179, 8, 0.16)",
+              border: inPiBrowser
+                ? "1px solid rgba(34, 197, 94, 0.4)"
+                : "1px solid rgba(234, 179, 8, 0.4)",
+              fontWeight: 600,
             }}
           >
-            {isAr ? "تصفح كزائر (فحص فقط)" : "Browse as Guest (Scan Only)"}
-          </button>
-        )}
-      </div>
+            {inPiBrowser
+              ? isAr
+                ? "Pi Browser"
+                : "Pi Browser"
+              : isAr
+                ? "متصفح خارجي"
+                : "External Browser"}
+          </span>
 
-      {!sdkReady && (
-        <div style={{ marginTop: "10px", fontSize: "12px", opacity: 0.75 }}>
-          {isAr
-            ? "ملاحظة: في المتصفح العادي خارج Pi Browser يعمل وضع الفحص العام، بينما الدخول الكامل يتم داخل Pi Browser."
-            : "Note: Outside Pi Browser, public scanning works while full Pi Sign-In runs inside Pi Browser."}
+          {user ? (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "10px",
+                border: "1px solid rgba(239, 68, 68, 0.45)",
+                background: "rgba(239, 68, 68, 0.14)",
+                color: isLight ? "#991b1b" : "#fecaca",
+                fontWeight: 700,
+                fontSize: "12px",
+                cursor: "pointer",
+              }}
+            >
+              {isAr ? "تسجيل خروج" : "Sign Out"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handlePiSignIn}
+              disabled={loading}
+              style={{
+                padding: "9px 16px",
+                borderRadius: "10px",
+                border: "none",
+                background: "#eab308",
+                color: "#0f172a",
+                fontWeight: 700,
+                fontSize: "13px",
+                cursor: loading ? "not-allowed" : "pointer",
+              }}
+            >
+              {loading
+                ? isAr
+                  ? "جاري التحقق..."
+                  : "Signing in..."
+                : isAr
+                  ? "دخول عبر Pi"
+                  : "Sign in with Pi"}
+            </button>
+          )}
         </div>
-      )}
+      </div>
 
       {errorMsg && (
         <div
           style={{
-            marginTop: "12px",
+            marginTop: "10px",
             padding: "10px 12px",
             borderRadius: "10px",
             background: "rgba(239, 68, 68, 0.16)",
             border: "1px solid rgba(239, 68, 68, 0.45)",
-            fontSize: "13px",
+            fontSize: "12px",
           }}
         >
           {errorMsg}
