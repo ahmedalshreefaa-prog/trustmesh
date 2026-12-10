@@ -1,16 +1,10 @@
 import type { MemoAlertItem } from "@/types/security";
 
-const PRIMARY_HORIZON_URL = (
+const PI_HORIZON_URL = (
   process.env.PI_HORIZON_URL || "https://api.mainnet.minepi.com"
 ).replace(/\/+$/, "");
 
-const FALLBACK_HORIZON_URLS = [
-  "https://horizon.stellar.org",
-].map((u) => u.replace(/\/+$/, ""));
-
-const RPC_ENDPOINTS = [process.env.PI_RPC_URL]
-  .filter((u): u is string => Boolean(u && u.trim()))
-  .map((u) => u.replace(/\/+$/, ""));
+const PI_RPC_URL = (process.env.PI_RPC_URL || "").trim().replace(/\/+$/, "");
 
 export interface LiveChainCheckResult {
   isValidWallet: boolean;
@@ -19,7 +13,6 @@ export interface LiveChainCheckResult {
   horizonReachable: boolean;
   rpcReachable: boolean;
   horizonEndpointUsed: string | null;
-  isPrimaryPiHorizon: boolean;
   rpcEndpointUsed: string | null;
   lastModifiedLedger?: number;
   homeDomain?: string;
@@ -83,7 +76,7 @@ function normalizeAssetType(rawType: unknown): "native" | "custom" {
 async function fetchWithTimeout(
   url: string,
   init?: RequestInit,
-  timeoutMs = 4500
+  timeoutMs = 5000
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -110,7 +103,6 @@ export async function inspectWalletOnChain(
 
   let horizonReachable = false;
   let horizonEndpointUsed: string | null = null;
-  let isPrimaryPiHorizon = false;
   let existsOnChain = false;
   let lastModifiedLedger: number | undefined;
   let homeDomain: string | undefined;
@@ -120,8 +112,8 @@ export async function inspectWalletOnChain(
   if (!isValidWallet) {
     reasons.push(
       isAr
-        ? "صيغة العنوان لا تطابق مفاتيح G... (56 حرفاً) أو عناوين M... (69 حرفاً)."
-        : "Address does not match standard G... (56-char) or muxed M... (69-char) format."
+        ? "صيغة العنوان لا تطابق مفاتيح Pi العامة G... (56 حرفاً) أو عناوين M... (69 حرفاً)."
+        : "Address does not match standard Pi public key G... (56 chars) or muxed M... (69 chars)."
     );
   } else if (isMuxedWallet) {
     reasons.push(
@@ -131,100 +123,78 @@ export async function inspectWalletOnChain(
     );
   }
 
-  const candidateHorizons: Array<{ url: string; primary: boolean }> = [
-    { url: PRIMARY_HORIZON_URL, primary: true },
-    ...FALLBACK_HORIZON_URLS.filter((u) => u !== PRIMARY_HORIZON_URL).map((url) => ({
-      url,
-      primary: false,
-    })),
-  ];
+  try {
+    if (isStandardAccount) {
+      const accRes = await fetchWithTimeout(
+        `${PI_HORIZON_URL}/accounts/${encodeURIComponent(wallet)}`
+      );
+      horizonReachable = true;
+      horizonEndpointUsed = PI_HORIZON_URL;
 
-  for (const candidate of candidateHorizons) {
-    try {
-      if (isStandardAccount) {
-        const accRes = await fetchWithTimeout(
-          `${candidate.url}/accounts/${encodeURIComponent(wallet)}`
-        );
-        horizonReachable = true;
-        horizonEndpointUsed = candidate.url;
-        isPrimaryPiHorizon = candidate.primary;
+      if (accRes.ok) {
+        existsOnChain = true;
+        const accJson = (await accRes.json()) as {
+          last_modified_ledger?: number;
+          home_domain?: string;
+        };
+        lastModifiedLedger = accJson.last_modified_ledger;
+        homeDomain = accJson.home_domain;
 
-        if (accRes.ok) {
-          existsOnChain = true;
-          const accJson = (await accRes.json()) as {
-            last_modified_ledger?: number;
-            home_domain?: string;
-          };
-          lastModifiedLedger = accJson.last_modified_ledger;
-          homeDomain = accJson.home_domain;
-
-          try {
-            const txRes = await fetchWithTimeout(
-              `${candidate.url}/accounts/${encodeURIComponent(wallet)}/transactions?limit=10&order=desc`
-            );
-            if (txRes.ok) {
-              const txJson = (await txRes.json()) as {
-                _embedded?: {
-                  records?: Array<{
-                    id: string;
-                    created_at: string;
-                    source_account: string;
-                    asset_type?: string;
-                    memo?: string;
-                    memo_type?: string;
-                  }>;
-                };
+        try {
+          const txRes = await fetchWithTimeout(
+            `${PI_HORIZON_URL}/accounts/${encodeURIComponent(wallet)}/transactions?limit=10&order=desc`
+          );
+          if (txRes.ok) {
+            const txJson = (await txRes.json()) as {
+              _embedded?: {
+                records?: Array<{
+                  id: string;
+                  created_at: string;
+                  source_account: string;
+                  asset_type?: string;
+                  memo?: string;
+                  memo_type?: string;
+                }>;
               };
-              const txRecords = txJson._embedded?.records ?? [];
-              recentTxCount = txRecords.length;
-              sampleMemos = txRecords.map((tx): MemoAlertItem => {
-                const memoStr = tx.memo_type && tx.memo_type !== "none" ? tx.memo ?? "" : "";
-                return {
-                  txId: tx.id,
-                  createdAt: tx.created_at,
-                  fromAccount: tx.source_account,
-                  amount: "On-chain tx",
-                  assetType: normalizeAssetType(tx.asset_type),
-                  memo: memoStr,
-                  suspiciousReason: detectSuspiciousMemo(memoStr, isAr),
-                };
-              });
-            }
-          } catch {
-            // تجاهل خطأ جلب سجل المعاملات الفرعية
+            };
+            const txRecords = txJson._embedded?.records ?? [];
+            recentTxCount = txRecords.length;
+            sampleMemos = txRecords.map((tx): MemoAlertItem => {
+              const memoStr = tx.memo_type && tx.memo_type !== "none" ? tx.memo ?? "" : "";
+              return {
+                txId: tx.id,
+                createdAt: tx.created_at,
+                fromAccount: tx.source_account,
+                amount: "On-chain tx",
+                assetType: normalizeAssetType(tx.asset_type),
+                memo: memoStr,
+                suspiciousReason: detectSuspiciousMemo(memoStr, isAr),
+              };
+            });
           }
-
-          if (candidate.primary) {
-            break;
-          }
-        } else if (accRes.status === 404) {
-          existsOnChain = false;
-          if (candidate.primary) {
-            break;
-          }
+        } catch {
+          // تجاهل خطأ جلب المعاملات الفرعية
         }
-      } else {
-        const rootRes = await fetchWithTimeout(`${candidate.url}/`);
-        if (rootRes.ok) {
-          horizonReachable = true;
-          horizonEndpointUsed = candidate.url;
-          isPrimaryPiHorizon = candidate.primary;
-          if (candidate.primary) {
-            break;
-          }
-        }
+      } else if (accRes.status === 404) {
+        existsOnChain = false;
       }
-    } catch {
-      // تجربة المنفذ التالي
+    } else {
+      const rootRes = await fetchWithTimeout(`${PI_HORIZON_URL}/`);
+      if (rootRes.ok) {
+        horizonReachable = true;
+        horizonEndpointUsed = PI_HORIZON_URL;
+      }
     }
+  } catch {
+    horizonReachable = false;
   }
 
   let rpcReachable = false;
   let rpcEndpointUsed: string | null = null;
 
-  for (const rpcUrl of RPC_ENDPOINTS) {
+  if (PI_RPC_URL) {
     try {
-      const rpcRes = await fetchWithTimeout(rpcUrl, {
+      const rpcRes = await fetchWithTimeout(PI_RPC_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -235,11 +205,10 @@ export async function inspectWalletOnChain(
       });
       if (rpcRes.ok) {
         rpcReachable = true;
-        rpcEndpointUsed = rpcUrl;
-        break;
+        rpcEndpointUsed = PI_RPC_URL;
       }
     } catch {
-      // تجربة نقطة RPC التالية
+      rpcReachable = false;
     }
   }
 
@@ -247,8 +216,8 @@ export async function inspectWalletOnChain(
     if (existsOnChain) {
       reasons.push(
         isAr
-          ? `الحساب نشط ومموّل على السلسلة (${horizonEndpointUsed ?? "Horizon"}${!isPrimaryPiHorizon ? " - مصدر احتياطي" : ""}).`
-          : `Account is active and funded on-chain (${horizonEndpointUsed ?? "Horizon"}${!isPrimaryPiHorizon ? " - fallback" : ""}).`
+          ? `الحساب نشط ومموّل على شبكة Pi (${horizonEndpointUsed ?? "Pi Horizon"}).`
+          : `Account is active and funded on Pi Network (${horizonEndpointUsed ?? "Pi Horizon"}).`
       );
       if (homeDomain) {
         reasons.push(
@@ -258,8 +227,8 @@ export async function inspectWalletOnChain(
     } else if (horizonReachable) {
       reasons.push(
         isAr
-          ? "العنوان بصيغة صحيحة لكنه غير مموّل أو غير مُفعّل على السلسلة حالياً."
-          : "Address format is valid, but the account is unfunded/inactive on-chain."
+          ? "العنوان بصيغة صحيحة لكنه غير مموّل أو غير مُفعّل على شبكة Pi حالياً."
+          : "Address format is valid, but the account is unfunded/inactive on Pi Network."
       );
     }
   }
@@ -268,16 +237,16 @@ export async function inspectWalletOnChain(
   if (suspiciousMemosCount > 0) {
     reasons.push(
       isAr
-        ? `تم رصد ${suspiciousMemosCount} معاملة حديثة تحتوي على Memo مشبوه.`
-        : `Detected ${suspiciousMemosCount} recent transaction(s) with suspicious Memo.`
+        ? `تم رصد ${suspiciousMemosCount} معاملة حديثة تحتوي على Memo مشبوه على شبكة Pi.`
+        : `Detected ${suspiciousMemosCount} recent transaction(s) with suspicious Memo on Pi Network.`
     );
   }
 
-  if (!horizonReachable && !rpcReachable) {
+  if (!horizonReachable) {
     reasons.push(
       isAr
-        ? "تعذر الوصول المباشر لنقاط Horizon/RPC في هذه اللحظة؛ الاعتماد على الفحص التحليلي والسجل الموثق فقط."
-        : "Direct Horizon/RPC endpoints were unreachable; relying on analytical engine and verified registry only."
+        ? "تعذر الاتصال المباشر بخادم Pi Horizon حالياً؛ تم الاعتماد على الفحص التحليلي والسجل الموثق فقط."
+        : "Pi Horizon endpoint is currently unreachable; relying on analytical engine and verified registry only."
     );
   }
 
@@ -288,7 +257,6 @@ export async function inspectWalletOnChain(
     horizonReachable,
     rpcReachable,
     horizonEndpointUsed,
-    isPrimaryPiHorizon,
     rpcEndpointUsed,
     lastModifiedLedger,
     homeDomain,
