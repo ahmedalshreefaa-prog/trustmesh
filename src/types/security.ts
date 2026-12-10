@@ -58,8 +58,8 @@ export interface RegistrySummaryItem {
   riskLevel?: RiskLevel;
   verificationStatus?: VerificationStatus;
   reportsCount?: number;
-  reportersCount?: number;
-  verifiedReportersCount?: number;
+  reportersCount: number;
+  verifiedReportersCount: number;
   lastReportedAt?: string;
   [key: string]: unknown;
 }
