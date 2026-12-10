@@ -1,6 +1,5 @@
 // Updated: 2026-12-10
 "use client";
-
 import React, { useCallback, useEffect, useState } from "react";
 import { PiAuthGate } from "@/components/PiAuthGate";
 import type {
@@ -11,10 +10,8 @@ import type {
   ReporterProfileSummary,
   ThreatScanResult,
 } from "@/types/security";
-
 type LanguageCode = "ar" | "en";
 type MainTab = "scan" | "reports" | "trust" | "settings";
-
 interface ReportsApiResponse {
   reports: PublicReportItem[];
   count: number;
@@ -22,13 +19,11 @@ interface ReportsApiResponse {
   myProfile: ReporterProfileSummary | null;
   storageMode: "persistent-upstash" | "memory-fallback";
 }
-
 interface CommunityStats {
   totalScans: number;
   flaggedTargets: number;
   activeGuardians: number;
 }
-
 /**
  * Compresses an uploaded image in-browser to a lightweight WebP/JPEG data URL (< 95KB)
  * so evidence screenshots load fast without bloating Redis.
@@ -70,15 +65,12 @@ async function compressImageFile(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
-
 export default function TrustMeshPage() {
   const [lang, setLang] = useState<LanguageCode>("ar");
   const [darkMode, setDarkMode] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<MainTab>("scan");
-
   const [user, setUser] = useState<PiAuthenticatedUser | null>(null);
   const [isExternalBrowser, setIsExternalBrowser] = useState<boolean>(false);
-
   // Live stats & Registry
   const [stats, setStats] = useState<CommunityStats>({
     totalScans: 0,
@@ -93,7 +85,6 @@ export default function TrustMeshPage() {
     null
   );
   const [reportsLoading, setReportsLoading] = useState<boolean>(false);
-
   // Tab 1: Scanner state
   const [scanTarget, setScanTarget] = useState<string>("");
   const [scanMemo, setScanMemo] = useState<string>("");
@@ -102,7 +93,6 @@ export default function TrustMeshPage() {
   const [scanResult, setScanResult] = useState<ThreatScanResult | null>(null);
   const [showScoreGuide, setShowScoreGuide] = useState<boolean>(false);
   const [shareCopied, setShareCopied] = useState<boolean>(false);
-
   // Tab 2: Reports & New Report Drawer
   const [showNewReportForm, setShowNewReportForm] = useState<boolean>(false);
   const [reportFilter, setReportFilter] = useState<
@@ -126,7 +116,6 @@ export default function TrustMeshPage() {
   const [previewImageModal, setPreviewImageModal] = useState<string | null>(
     null
   );
-
   // Tab 3: Trust & Reputation Lookup + Dispute
   const [trustQuery, setTrustQuery] = useState<string>("");
   const [trustLoading, setTrustLoading] = useState<boolean>(false);
@@ -137,19 +126,15 @@ export default function TrustMeshPage() {
   const [disputeTarget, setDisputeTarget] = useState<string>("");
   const [disputeReason, setDisputeReason] = useState<string>("");
   const [disputeStatus, setDisputeStatus] = useState<string | null>(null);
-
   // Tab 4: Settings Legal Accordion
   const [openLegalDoc, setOpenLegalDoc] = useState<
     "privacy" | "terms" | "scoring" | null
   >("scoring");
-
   const isAr = lang === "ar";
-
   useEffect(() => {
     document.documentElement.lang = isAr ? "ar" : "en";
     document.documentElement.dir = isAr ? "rtl" : "ltr";
   }, [isAr]);
-
   const loadData = useCallback(async () => {
     setReportsLoading(true);
     try {
@@ -161,7 +146,6 @@ export default function TrustMeshPage() {
         fetch("/api/reports", { headers, cache: "no-store" }),
         fetch("/api/reputation", { cache: "no-store" }),
       ]);
-
       if (reportsRes.ok) {
         const rData = (await reportsRes.json()) as ReportsApiResponse;
         setReports(Array.isArray(rData.reports) ? rData.reports : []);
@@ -170,7 +154,6 @@ export default function TrustMeshPage() {
         );
         setMyProfile(rData.myProfile || null);
       }
-
       if (statsRes.ok) {
         const sData = await statsRes.json();
         if (sData?.stats) {
@@ -183,11 +166,9 @@ export default function TrustMeshPage() {
       setReportsLoading(false);
     }
   }, [user]);
-
   useEffect(() => {
     void loadData();
   }, [loadData]);
-
   const handlePasteTarget = async () => {
     try {
       const text = await navigator.clipboard.readText();
@@ -196,12 +177,10 @@ export default function TrustMeshPage() {
       // Clipboard permission may be restricted in some WebViews
     }
   };
-
   const handleRunScan = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanTarget = scanTarget.trim();
     const cleanMemo = scanMemo.trim();
-
     if (!cleanTarget && !cleanMemo) {
       setScanError(
         isAr
@@ -210,12 +189,10 @@ export default function TrustMeshPage() {
       );
       return;
     }
-
     setScanLoading(true);
     setScanError(null);
     setScanResult(null);
     setShareCopied(false);
-
     try {
       const res = await fetch("/api/scan", {
         method: "POST",
@@ -226,7 +203,6 @@ export default function TrustMeshPage() {
           isAr,
         }),
       });
-
       const data = await res.json();
       if (!res.ok) {
         setScanError(
@@ -235,7 +211,6 @@ export default function TrustMeshPage() {
         );
         return;
       }
-
       setScanResult(data as ThreatScanResult);
       setStats((prev) => ({ ...prev, totalScans: prev.totalScans + 1 }));
     } catch {
@@ -248,7 +223,6 @@ export default function TrustMeshPage() {
       setScanLoading(false);
     }
   };
-
   const handleShareAlert = async () => {
     if (!scanResult) return;
     const statusText =
@@ -263,11 +237,10 @@ export default function TrustMeshPage() {
           : isAr
             ? "✅ نتيجة فحص آمنة"
             : "✅ Clean Security Check";
-
+    const firstReason = scanResult.reasons?.[0] || "";
     const msg = isAr
-      ? `${statusText} عبر TrustMesh:\nالهدف: ${scanResult.target}\nمؤشر الأمان: ${scanResult.safetyScore}%\n${scanResult.reasons[0] || ""}\nافحص قبل التحويل عبر: https://trustmesh-security.vercel.app`
-      : `${statusText} via TrustMesh:\nTarget: ${scanResult.target}\nSafety Score: ${scanResult.safetyScore}%\n${scanResult.reasons[0] || ""}\nVerify before sending: https://trustmesh-security.vercel.app`;
-
+      ? `${statusText} عبر TrustMesh:\nالهدف: ${scanResult.target}\nمؤشر الأمان: ${scanResult.safetyScore}%\n${firstReason}\nافحص قبل التحويل عبر: https://trustmesh-security.vercel.app`
+      : `${statusText} via TrustMesh:\nTarget: ${scanResult.target}\nSafety Score: ${scanResult.safetyScore}%\n${firstReason}\nVerify before sending: https://trustmesh-security.vercel.app`;
     try {
       if (navigator.share) {
         await navigator.share({ title: "TrustMesh Security Alert", text: msg });
@@ -280,7 +253,6 @@ export default function TrustMeshPage() {
       // User cancelled share
     }
   };
-
   const handleEvidenceFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -298,7 +270,6 @@ export default function TrustMeshPage() {
       });
     }
   };
-
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user?.accessToken) {
@@ -310,7 +281,6 @@ export default function TrustMeshPage() {
       });
       return;
     }
-
     if (!reportSuspect.trim() || !reportSummary.trim()) {
       setReportFeedback({
         type: "error",
@@ -320,10 +290,8 @@ export default function TrustMeshPage() {
       });
       return;
     }
-
     setReportSubmitting(true);
     setReportFeedback(null);
-
     try {
       const res = await fetch("/api/reports", {
         method: "POST",
@@ -338,7 +306,6 @@ export default function TrustMeshPage() {
           authToken: user.accessToken,
         }),
       });
-
       const data = await res.json();
       if (!res.ok) {
         setReportFeedback({
@@ -353,7 +320,6 @@ export default function TrustMeshPage() {
         });
         return;
       }
-
       setReportSuspect("");
       setReportTxHash("");
       setReportSummary("");
@@ -369,7 +335,6 @@ export default function TrustMeshPage() {
               ? "✅ تم استلام البلاغ بنجاح وإدراجه في سجل المراجعة المجتمعية."
               : "✅ Report submitted and added to community review.",
       });
-
       await loadData();
     } catch {
       setReportFeedback({
@@ -382,7 +347,6 @@ export default function TrustMeshPage() {
       setReportSubmitting(false);
     }
   };
-
   const handleWithdrawOwnReport = async (reportId: string) => {
     if (!user?.accessToken) return;
     try {
@@ -400,7 +364,6 @@ export default function TrustMeshPage() {
       // Ignore
     }
   };
-
   const handleTrustSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = trustQuery.trim();
@@ -420,7 +383,6 @@ export default function TrustMeshPage() {
       setTrustLoading(false);
     }
   };
-
   const handleSubmitDispute = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!disputeTarget.trim() || !disputeReason.trim()) return;
@@ -448,7 +410,6 @@ export default function TrustMeshPage() {
       // Ignore
     }
   };
-
   // Theme Palette
   const bgPage = darkMode ? "#070b14" : "#f4f6fa";
   const bgCard = darkMode ? "#0f172a" : "#ffffff";
@@ -458,8 +419,7 @@ export default function TrustMeshPage() {
   const borderCol = darkMode
     ? "rgba(148, 163, 184, 0.16)"
     : "rgba(15, 23, 42, 0.09)";
-
-  const getTierDisplay = (tier: CredibilityTier) => {
+  const getTierDisplay = (tier?: CredibilityTier) => {
     switch (tier) {
       case "verified_sentinel":
         return {
@@ -487,7 +447,6 @@ export default function TrustMeshPage() {
         };
     }
   };
-
   const filteredReports = reports.filter((r) => {
     if (reportFilter === "verified") {
       return (
@@ -500,6 +459,10 @@ export default function TrustMeshPage() {
     }
     return true;
   });
+  const chainTxCount =
+    scanResult && typeof scanResult.chain === "object" && scanResult.chain !== null
+      ? Number((scanResult.chain as Record<string, unknown>).recentTxCount ?? 0)
+      : null;
 
   return (
     <div
@@ -564,7 +527,6 @@ export default function TrustMeshPage() {
               </div>
             </div>
           </div>
-
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
             <span
               style={{
@@ -598,7 +560,6 @@ export default function TrustMeshPage() {
           </div>
         </div>
       </header>
-
       {/* Main Content Container */}
       <main
         style={{
@@ -618,7 +579,6 @@ export default function TrustMeshPage() {
           lang={lang}
           theme={darkMode ? "dark" : "light"}
         />
-
         {/* Live Community Impact Strip */}
         <div
           style={{
@@ -643,7 +603,6 @@ export default function TrustMeshPage() {
               {isAr ? "عملية فحص" : "Scans Run"}
             </div>
           </div>
-
           <div
             style={{
               background: bgCard,
@@ -660,7 +619,6 @@ export default function TrustMeshPage() {
               {isAr ? "هدف مرصود" : "Flagged Targets"}
             </div>
           </div>
-
           <div
             style={{
               background: bgCard,
@@ -678,7 +636,6 @@ export default function TrustMeshPage() {
             </div>
           </div>
         </div>
-
         {/* =========================================================
             TAB 1: SMART SECURITY SCANNER
            ========================================================= */}
@@ -738,7 +695,6 @@ export default function TrustMeshPage() {
                 {isAr ? "كيف يُحسب؟ ⓘ" : "How it works ⓘ"}
               </button>
             </div>
-
             {showScoreGuide && (
               <div
                 style={{
@@ -776,7 +732,6 @@ export default function TrustMeshPage() {
                 </div>
               </div>
             )}
-
             <form onSubmit={handleRunScan} style={{ display: "grid", gap: "10px" }}>
               <div>
                 <div
@@ -828,7 +783,6 @@ export default function TrustMeshPage() {
                   }}
                 />
               </div>
-
               <div>
                 <label
                   style={{
@@ -863,7 +817,6 @@ export default function TrustMeshPage() {
                   }}
                 />
               </div>
-
               <button
                 type="submit"
                 disabled={scanLoading}
@@ -888,7 +841,6 @@ export default function TrustMeshPage() {
                     : "Scan Security Now"}
               </button>
             </form>
-
             {scanError && (
               <div
                 style={{
@@ -902,7 +854,6 @@ export default function TrustMeshPage() {
                 {scanError}
               </div>
             )}
-
             {scanResult && (
               <div
                 style={{
@@ -960,7 +911,6 @@ export default function TrustMeshPage() {
                         : `Safety Score: ${scanResult.safetyScore}%`}
                     </div>
                   </div>
-
                   <div
                     style={{
                       width: "52px",
@@ -983,7 +933,6 @@ export default function TrustMeshPage() {
                     {scanResult.safetyScore}%
                   </div>
                 </div>
-
                 {/* Progress Bar */}
                 <div
                   style={{
@@ -1007,7 +956,6 @@ export default function TrustMeshPage() {
                     }}
                   />
                 </div>
-
                 {/* Detailed Findings */}
                 <ul
                   style={{
@@ -1019,11 +967,10 @@ export default function TrustMeshPage() {
                     lineHeight: 1.6,
                   }}
                 >
-                  {scanResult.reasons.map((r, i) => (
+                  {(scanResult.reasons || []).map((r, i) => (
                     <li key={i}>{r}</li>
                   ))}
                 </ul>
-
                 {/* Share Warning Button */}
                 <div
                   style={{
@@ -1036,15 +983,14 @@ export default function TrustMeshPage() {
                   }}
                 >
                   <span style={{ fontSize: "11px", color: textSub }}>
-                    {scanResult.chain
+                    {chainTxCount !== null
                       ? isAr
-                        ? `تم فحص ${scanResult.chain.recentTxCount} معاملة على الشبكة`
-                        : `Scanned ${scanResult.chain.recentTxCount} on-chain tx`
+                        ? `تم فحص ${chainTxCount} معاملة على الشبكة`
+                        : `Scanned ${chainTxCount} on-chain tx`
                       : isAr
                         ? "تحليل فوري"
                         : "Instant check"}
                   </span>
-
                   <button
                     type="button"
                     onClick={handleShareAlert}
@@ -1072,7 +1018,6 @@ export default function TrustMeshPage() {
             )}
           </section>
         )}
-
         {/* =========================================================
             TAB 2: VERIFIED REPORTS & EVIDENCE SUBMISSION
            ========================================================= */}
@@ -1100,7 +1045,6 @@ export default function TrustMeshPage() {
                     : "Reporter identities are anonymized for safety; evidence is verified."}
                 </div>
               </div>
-
               <button
                 type="button"
                 onClick={() => setShowNewReportForm((prev) => !prev)}
@@ -1125,7 +1069,6 @@ export default function TrustMeshPage() {
                     : "+ New Report"}
               </button>
             </div>
-
             {/* New Report Form */}
             {showNewReportForm && (
               <form
@@ -1144,7 +1087,6 @@ export default function TrustMeshPage() {
                     ? "تقديم بلاغ أمني مدعوم بالأدلة"
                     : "Submit Evidence-Backed Security Report"}
                 </div>
-
                 {isExternalBrowser && !user && (
                   <div
                     style={{
@@ -1160,7 +1102,6 @@ export default function TrustMeshPage() {
                       : "Note: Submitting reports requires opening in official Pi Browser and connecting your account."}
                   </div>
                 )}
-
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                   <button
                     type="button"
@@ -1201,7 +1142,6 @@ export default function TrustMeshPage() {
                     {isAr ? "رابط تصيّد" : "Phishing URL"}
                   </button>
                 </div>
-
                 <input
                   type="text"
                   value={reportSuspect}
@@ -1226,7 +1166,6 @@ export default function TrustMeshPage() {
                     fontSize: "12.5px",
                   }}
                 />
-
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                   <input
                     type="date"
@@ -1264,7 +1203,6 @@ export default function TrustMeshPage() {
                     }}
                   />
                 </div>
-
                 <textarea
                   rows={3}
                   value={reportSummary}
@@ -1286,7 +1224,6 @@ export default function TrustMeshPage() {
                     resize: "vertical",
                   }}
                 />
-
                 {/* Evidence Screenshot Attachment */}
                 <div
                   style={{
@@ -1340,7 +1277,6 @@ export default function TrustMeshPage() {
                     </div>
                   )}
                 </div>
-
                 {reportFeedback && (
                   <div
                     style={{
@@ -1360,7 +1296,6 @@ export default function TrustMeshPage() {
                     {reportFeedback.text}
                   </div>
                 )}
-
                 <button
                   type="submit"
                   disabled={reportSubmitting}
@@ -1385,7 +1320,6 @@ export default function TrustMeshPage() {
                 </button>
               </form>
             )}
-
             {/* Filter Pills */}
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               {(
@@ -1415,7 +1349,6 @@ export default function TrustMeshPage() {
                 </button>
               ))}
             </div>
-
             {/* Reports List */}
             {reportsLoading ? (
               <div style={{ textAlign: "center", padding: "20px", color: textSub, fontSize: "13px" }}>
@@ -1439,11 +1372,28 @@ export default function TrustMeshPage() {
               </div>
             ) : (
               <div style={{ display: "grid", gap: "10px" }}>
-                {filteredReports.map((rep) => {
-                  const tierBadge = getTierDisplay(rep.reporterTier);
+                {filteredReports.map((rep, idx) => {
+                  const repId = String(rep.reportId || rep.id || `rep-${idx}`);
+                  const repTier = rep.reporterTier as CredibilityTier | undefined;
+                  const tierBadge = getTierDisplay(repTier);
+                  const repDate = String(rep.incidentDate || rep.createdAt || "");
+                  const repTarget = String(rep.suspectWalletOrUrl || rep.target || "");
+                  const repSummaryText = String(rep.summary || rep.description || "");
+                  const repEvidenceImg =
+                    typeof rep.evidenceImage === "string"
+                      ? rep.evidenceImage
+                      : typeof rep.evidence === "string" &&
+                          rep.evidence.startsWith("data:image")
+                        ? rep.evidence
+                        : null;
+                  const repScore =
+                    typeof rep.reporterCredibilityScore === "number"
+                      ? rep.reporterCredibilityScore
+                      : null;
+
                   return (
                     <div
-                      key={rep.reportId}
+                      key={repId}
                       style={{
                         background: bgCard,
                         border: `1px solid ${borderCol}`,
@@ -1494,12 +1444,10 @@ export default function TrustMeshPage() {
                                 ? "⏳ قيد المراجعة"
                                 : "⏳ Pending Review"}
                         </span>
-
                         <span style={{ fontSize: "11px", color: textSub }}>
-                          {rep.reportId} • {rep.incidentDate}
+                          {repId} • {repDate}
                         </span>
                       </div>
-
                       <div
                         style={{
                           fontFamily: "monospace",
@@ -1511,9 +1459,8 @@ export default function TrustMeshPage() {
                           borderRadius: "8px",
                         }}
                       >
-                        {rep.suspectWalletOrUrl}
+                        {repTarget}
                       </div>
-
                       <p
                         style={{
                           margin: 0,
@@ -1521,16 +1468,13 @@ export default function TrustMeshPage() {
                           lineHeight: 1.6,
                         }}
                       >
-                        {rep.summary}
+                        {repSummaryText}
                       </p>
-
-                      {rep.evidenceImage && (
+                      {repEvidenceImg && (
                         <div>
                           <button
                             type="button"
-                            onClick={() =>
-                              setPreviewImageModal(rep.evidenceImage || null)
-                            }
+                            onClick={() => setPreviewImageModal(repEvidenceImg)}
                             style={{
                               padding: "5px 10px",
                               borderRadius: "8px",
@@ -1548,7 +1492,6 @@ export default function TrustMeshPage() {
                           </button>
                         </div>
                       )}
-
                       <div
                         style={{
                           display: "flex",
@@ -1563,14 +1506,14 @@ export default function TrustMeshPage() {
                         <span>
                           {rep.reporterAlias} •{" "}
                           <span style={{ color: tierBadge.color }}>
-                            {tierBadge.title} ({rep.reporterCredibilityScore}%)
+                            {tierBadge.title}
+                            {repScore !== null ? ` (${repScore}%)` : ""}
                           </span>
                         </span>
-
-                        {rep.isOwnReport && (
+                        {Boolean(rep.isOwnReport) && (
                           <button
                             type="button"
-                            onClick={() => handleWithdrawOwnReport(rep.reportId)}
+                            onClick={() => handleWithdrawOwnReport(repId)}
                             style={{
                               background: "transparent",
                               border: "none",
@@ -1591,7 +1534,6 @@ export default function TrustMeshPage() {
             )}
           </section>
         )}
-
         {/* =========================================================
             TAB 3: CREDIBILITY & REPUTATION CENTER
            ========================================================= */}
@@ -1619,7 +1561,6 @@ export default function TrustMeshPage() {
                     : "Search by Pioneer alias (e.g. Pioneer #4594) or wallet address to inspect accuracy history."}
                 </p>
               </div>
-
               <form onSubmit={handleTrustSearch} style={{ display: "flex", gap: "8px" }}>
                 <input
                   type="text"
@@ -1657,7 +1598,6 @@ export default function TrustMeshPage() {
                   {isAr ? "بحث" : "Check"}
                 </button>
               </form>
-
               {trustResult && (
                 <div
                   style={{
@@ -1717,7 +1657,6 @@ export default function TrustMeshPage() {
                   )}
                 </div>
               )}
-
               {/* How Credibility Tiers Work Explanation */}
               <div
                 style={{
@@ -1748,7 +1687,6 @@ export default function TrustMeshPage() {
                 </div>
               </div>
             </div>
-
             {/* Dispute / Appeal Form */}
             <form
               onSubmit={handleSubmitDispute}
@@ -1832,7 +1770,6 @@ export default function TrustMeshPage() {
             </form>
           </section>
         )}
-
         {/* =========================================================
             TAB 4: SETTINGS, PRIVACY POLICY & TERMS (PI CORE COMPLIANCE)
            ========================================================= */}
@@ -1852,7 +1789,6 @@ export default function TrustMeshPage() {
               <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>
                 {isAr ? "الإعدادات والتفضيلات" : "Settings & Preferences"}
               </h2>
-
               <div
                 style={{
                   display: "flex",
@@ -1880,7 +1816,6 @@ export default function TrustMeshPage() {
                   {isAr ? "Switch to English" : "التبديل إلى العربية"}
                 </button>
               </div>
-
               <div
                 style={{
                   display: "flex",
@@ -1915,7 +1850,6 @@ export default function TrustMeshPage() {
                 </button>
               </div>
             </div>
-
             {/* Pioneer Credibility Card */}
             {myProfile && (
               <div
@@ -1933,12 +1867,11 @@ export default function TrustMeshPage() {
                 </div>
                 <div style={{ fontSize: "12.5px", color: textSub }}>
                   {isAr
-                    ? `المُعرّف المُعمّى: ${myProfile.alias} • درجة المصداقية: ${myProfile.credibilityScore}% • الحد اليومي للبلاغات: ${myProfile.reportsToday}/${myProfile.dailyLimit}`
-                    : `Anonymized Alias: ${myProfile.alias} • Score: ${myProfile.credibilityScore}% • Daily Quota: ${myProfile.reportsToday}/${myProfile.dailyLimit}`}
+                    ? `المُعرّف المُعمّى: ${myProfile.alias} • درجة المصداقية: ${myProfile.credibilityScore}% • الحد اليومي للبلاغات: ${myProfile.reportsToday ?? 0}/${myProfile.dailyLimit ?? 3}`
+                    : `Anonymized Alias: ${myProfile.alias} • Score: ${myProfile.credibilityScore}% • Daily Quota: ${myProfile.reportsToday ?? 0}/${myProfile.dailyLimit ?? 3}`}
                 </div>
               </div>
             )}
-
             {/* Legal & Pi Ecosystem Compliance Documents */}
             <div
               style={{
@@ -1955,7 +1888,6 @@ export default function TrustMeshPage() {
                   ? "الخصوصية، الشروط، ومعايير الأمان"
                   : "Privacy Policy, Terms & Safety Standards"}
               </div>
-
               {/* Accordion 1: Privacy Policy */}
               <div
                 style={{
@@ -2000,7 +1932,6 @@ export default function TrustMeshPage() {
                   </div>
                 )}
               </div>
-
               {/* Accordion 2: Terms & Disclaimer */}
               <div
                 style={{
@@ -2049,7 +1980,6 @@ export default function TrustMeshPage() {
           </section>
         )}
       </main>
-
       {/* Evidence Image Lightbox Modal */}
       {previewImageModal && (
         <div
@@ -2077,7 +2007,6 @@ export default function TrustMeshPage() {
           />
         </div>
       )}
-
       {/* Fixed Mobile Bottom Navigation Bar */}
       <nav
         style={{
