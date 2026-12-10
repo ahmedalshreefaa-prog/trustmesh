@@ -125,6 +125,7 @@ export interface ScanRequestPayload {
 export interface ScanResultPayload {
   target: string;
   riskLevel: RiskLevel;
+  score?: number;
   riskScore?: number;
   safetyScore?: number;
   verdictAr?: string;
@@ -141,6 +142,7 @@ export interface ThreatScanResult {
   normalizedTarget?: string;
   targetType?: "wallet" | "domain" | "memo" | "unknown" | string;
   riskLevel: RiskLevel;
+  score?: number;
   riskScore?: number;
   safetyScore?: number;
   status?: VerificationStatus;
