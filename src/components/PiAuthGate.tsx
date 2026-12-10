@@ -1,431 +1,334 @@
+// Updated: 2026-12-10
 "use client";
 
-import React, { useEffect, useState } from "react";
-import type { PiAuthenticatedUser } from "@/types/security";
-
-interface PiAuthResult {
-  accessToken?: string;
-  user?: {
-    uid?: string;
-    username?: string;
-  };
-}
-
-interface PiSdkInstance {
-  init: (config: { version: string; sandbox?: boolean }) => void;
-  authenticate: (
-    scopes: string[],
-    onIncompletePaymentFound: (payment: unknown) => void
-  ) => Promise<PiAuthResult>;
-}
-
-interface VerifyApiResponse {
-  verified?: boolean;
-  source?: "pi-platform-api";
-  error?: string;
-  user?: {
-    uid?: string;
-    username?: string;
-  };
-}
+import React, { useCallback, useEffect, useState } from "react";
+import type {
+  CredibilityTier,
+  PiAuthenticatedUser,
+  ReporterProfileSummary,
+} from "@/types/security";
 
 interface PiAuthGateProps {
   user: PiAuthenticatedUser | null;
   onUserChange: (user: PiAuthenticatedUser | null) => void;
   onSdkEnvironmentChange?: (isPiBrowser: boolean) => void;
+  myProfile?: ReporterProfileSummary | null;
   lang: "ar" | "en";
   theme: "dark" | "light";
 }
 
-function getPiSdk(): PiSdkInstance | undefined {
-  if (typeof window === "undefined") return undefined;
-  return (window as unknown as { Pi?: PiSdkInstance }).Pi;
+declare global {
+  interface Window {
+    Pi?: {
+      init: (config: { version: string; sandbox?: boolean }) => void;
+      authenticate: (
+        scopes: string[],
+        onIncompletePaymentFound?: (payment: unknown) => void
+      ) => Promise<{
+        accessToken: string;
+        user: { uid: string; username: string };
+      }>;
+    };
+  }
 }
 
-function isPiUserAgent(): boolean {
-  if (typeof navigator === "undefined") return false;
-  return /pibrowser|pi\s*browser/i.test(navigator.userAgent || "");
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number, timeoutMessage: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
-    promise
-      .then((val) => {
-        clearTimeout(timer);
-        resolve(val);
-      })
-      .catch((err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-  });
+function getTierBadgeLabel(
+  tier: CredibilityTier | undefined,
+  isAr: boolean
+): { label: string; color: string; bg: string } {
+  switch (tier) {
+    case "verified_sentinel":
+      return {
+        label: isAr ? "حارس شبكة معتمد" : "Verified Sentinel",
+        color: "#fbbf24",
+        bg: "rgba(245, 158, 11, 0.16)",
+      };
+    case "trusted_guardian":
+      return {
+        label: isAr ? "مُبلِّغ موثوق" : "Trusted Guardian",
+        color: "#34d399",
+        bg: "rgba(16, 185, 129, 0.16)",
+      };
+    case "low_credibility":
+      return {
+        label: isAr ? "مصداقية منخفضة" : "Low Credibility",
+        color: "#f87171",
+        bg: "rgba(239, 68, 68, 0.16)",
+      };
+    default:
+      return {
+        label: isAr ? "رائد موثّق" : "Verified Pioneer",
+        color: "#38bdf8",
+        bg: "rgba(56, 189, 248, 0.16)",
+      };
+  }
 }
 
 export function PiAuthGate({
   user,
   onUserChange,
   onSdkEnvironmentChange,
+  myProfile,
   lang,
   theme,
 }: PiAuthGateProps) {
-  const [loading, setLoading] = useState(false);
-  const [checkingEnv, setCheckingEnv] = useState(true);
-  const [sdkReady, setSdkReady] = useState(false);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState(false);
+  const [sdkReady, setSdkReady] = useState<boolean>(false);
+  const [isPiBrowser, setIsPiBrowser] = useState<boolean>(true);
+  const [authenticating, setAuthenticating] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string | null>(null);
 
   const isAr = lang === "ar";
   const isDark = theme === "dark";
 
   useEffect(() => {
-    let attempts = 0;
-    const timer = setInterval(() => {
-      attempts += 1;
-      const piSdk = getPiSdk();
+    let mounted = true;
 
-      if (piSdk && typeof piSdk.authenticate === "function") {
+    const initSdk = () => {
+      if (typeof window === "undefined") return;
+      if (window.Pi && typeof window.Pi.init === "function") {
         try {
-          piSdk.init({ version: "2.0", sandbox: false });
+          window.Pi.init({ version: "2.0", sandbox: false });
         } catch {
-          // مهيأ مسبقاً
+          // Ignore duplicate init
         }
-        setSdkReady(true);
-        setCheckingEnv(false);
-        onSdkEnvironmentChange?.(true);
-        clearInterval(timer);
-      } else if (attempts >= 20) {
-        setSdkReady(false);
-        setCheckingEnv(false);
-        onSdkEnvironmentChange?.(false);
-        clearInterval(timer);
+        if (mounted) {
+          setSdkReady(true);
+          setIsPiBrowser(true);
+          onSdkEnvironmentChange?.(true);
+        }
+        return true;
       }
-    }, 200);
+      return false;
+    };
 
-    return () => clearInterval(timer);
+    if (!initSdk()) {
+      const existingScript = document.getElementById("pi-sdk-script");
+      if (!existingScript) {
+        const script = document.createElement("script");
+        script.id = "pi-sdk-script";
+        script.src = "https://sdk.minepi.com/pi-sdk.js";
+        script.async = true;
+        script.onload = () => {
+          initSdk();
+        };
+        document.head.appendChild(script);
+      }
+
+      const timer = setTimeout(() => {
+        if (mounted && !window.Pi) {
+          setIsPiBrowser(false);
+          onSdkEnvironmentChange?.(false);
+        }
+      }, 2200);
+
+      return () => {
+        mounted = false;
+        clearTimeout(timer);
+      };
+    }
+
+    return () => {
+      mounted = false;
+    };
   }, [onSdkEnvironmentChange]);
 
-  async function handlePiSignIn() {
-    if (loading) return;
-    setLoading(true);
-    setStatusNote(null);
+  const handleConnectPi = useCallback(async () => {
+    if (!window.Pi) {
+      setAuthError(
+        isAr
+          ? "افتح التطبيق داخل متصفح Pi الرسمي لربط حسابك وتفعيل البلاغات."
+          : "Open inside official Pi Browser to connect your account and submit reports."
+      );
+      return;
+    }
+
+    setAuthenticating(true);
+    setAuthError(null);
 
     try {
-      const piSdk = getPiSdk();
-      if (!piSdk || typeof piSdk.authenticate !== "function") {
-        setStatusNote(
-          isAr
-            ? "هذا التطبيق مخصص للعمل داخل Pi Browser فقط. افتح الرابط داخل Pi Browser للمتابعة."
-            : "This application operates exclusively inside Pi Browser. Open this link inside Pi Browser to continue."
-        );
-        return;
-      }
-
-      try {
-        piSdk.init({ version: "2.0", sandbox: false });
-      } catch {
-        // مهيأ مسبقاً
-      }
-
-      const auth = await withTimeout(
-        piSdk.authenticate(["username"], () => {
-          // لا توجد مدفوعات في TrustMesh
-        }),
-        12000,
-        "PI_AUTH_TIMEOUT"
-      );
-
-      const accessToken = auth?.accessToken?.trim() || "";
-      if (!accessToken) {
-        setStatusNote(
-          isAr
-            ? "لم يصدر Pi Browser رمز تحقق (accessToken). تأكد من الموافقة على صلاحية username."
-            : "Pi Browser did not return an accessToken. Ensure you approve the username permission."
-        );
-        return;
-      }
-
+      const authResult = await window.Pi.authenticate(["username"], () => {});
       const verifyRes = await fetch("/api/auth/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ accessToken }),
+        body: JSON.stringify({
+          accessToken: authResult.accessToken,
+          uid: authResult.user.uid,
+          username: authResult.user.username,
+        }),
       });
 
-      const verifyJson = (await verifyRes.json()) as VerifyApiResponse;
-
-      if (
-        !verifyRes.ok ||
-        !verifyJson.verified ||
-        !verifyJson.user?.uid ||
-        !verifyJson.user?.username
-      ) {
-        onUserChange(null);
-        setStatusNote(
-          isAr
-            ? `فشل التحقق الرسمي من خوادم Pi: ${verifyJson.error || "جلسة غير صالحة"}`
-            : `Official Pi platform verification failed: ${verifyJson.error || "Invalid session"}`
-        );
-        return;
+      if (!verifyRes.ok) {
+        throw new Error("Verification failed");
       }
 
       onUserChange({
-        uid: verifyJson.user.uid,
-        username: verifyJson.user.username,
-        accessToken,
+        uid: authResult.user.uid,
+        username: authResult.user.username,
+        accessToken: authResult.accessToken,
         verifiedAt: new Date().toISOString(),
       });
-
-      setStatusNote(
-        isAr
-          ? `تم التوثيق الرسمي عبر خوادم Pi (@${verifyJson.user.username}).`
-          : `Officially verified via Pi Platform API (@${verifyJson.user.username}).`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "";
-      if (msg === "PI_AUTH_TIMEOUT") {
-        setStatusNote(
-          isAr
-            ? "انتهت مهلة انتظار استجابة Pi Browser (12 ثانية). تأكد من تسجيل الدومين على Pi Developer Portal."
-            : "Pi Browser authentication timed out (12s). Ensure your domain is registered on Pi Developer Portal."
-        );
-      } else {
-        setStatusNote(
-          isAr
-            ? "تم إلغاء المصادقة أو تعذّر إتمامها داخل Pi Browser."
-            : "Authentication was cancelled or could not complete inside Pi Browser."
-        );
-      }
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function handleCopyAppUrl() {
-    if (typeof window === "undefined") return;
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopiedLink(true);
-      setTimeout(() => setCopiedLink(false), 2500);
     } catch {
-      // تجاهل
+      setAuthError(
+        isAr
+          ? "تعذر إتمام ربط الحساب حالياً. تأكد من اتصالك وحاول مرة أخرى."
+          : "Unable to complete account connection. Check your connection and try again."
+      );
+    } finally {
+      setAuthenticating(false);
     }
-  }
-
-  function handleSignOut() {
-    onUserChange(null);
-    setStatusNote(
-      isAr ? "تم تسجيل الخروج من الجلسة." : "Signed out of session."
-    );
-  }
+  }, [isAr, onUserChange]);
 
   const cardBg = isDark ? "#0f172a" : "#ffffff";
-  const cardSoft = isDark ? "#131f38" : "#f8fafc";
-  const border = isDark ? "#1e293b" : "#e2e8f0";
-  const text = isDark ? "#f8fafc" : "#0f172a";
-  const muted = isDark ? "#94a3b8" : "#475569";
-  const accent = isDark ? "#38bdf8" : "#2563eb";
+  const borderCol = isDark ? "rgba(148,163,184,0.18)" : "rgba(15,23,42,0.1)";
+  const textSub = isDark ? "#94a3b8" : "#475569";
 
-  if (checkingEnv) {
+  // Compact verified profile bar when signed in
+  if (user) {
+    const tierInfo = getTierBadgeLabel(myProfile?.tier, isAr);
     return (
-      <section
+      <div
         style={{
-          backgroundColor: cardBg,
-          border: `1px solid ${border}`,
-          borderRadius: "16px",
-          padding: "18px",
-          fontSize: "13px",
-          color: muted,
+          background: cardBg,
+          border: `1px solid ${borderCol}`,
+          borderRadius: "14px",
+          padding: "11px 14px",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "10px",
+          flexWrap: "wrap",
         }}
       >
-        {isAr
-          ? "جاري التحقق من بيئة Pi Browser وتهيئة Pi SDK..."
-          : "Verifying Pi Browser environment and initializing Pi SDK..."}
-      </section>
-    );
-  }
-
-  if (!sdkReady) {
-    return (
-      <section
-        style={{
-          backgroundColor: cardBg,
-          border: "1px solid rgba(239, 68, 68, 0.45)",
-          borderRadius: "16px",
-          padding: "20px",
-          display: "grid",
-          gap: "12px",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-          <span
+        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+          <div
             style={{
-              fontSize: "11px",
-              fontWeight: 700,
-              padding: "4px 10px",
-              borderRadius: "999px",
-              backgroundColor: "rgba(239, 68, 68, 0.16)",
-              color: isDark ? "#f87171" : "#b91c1c",
+              width: "34px",
+              height: "34px",
+              borderRadius: "50%",
+              background: "linear-gradient(135deg, #10b981, #059669)",
+              color: "#fff",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontWeight: 800,
+              fontSize: "14px",
             }}
           >
-            {isAr ? "مقيد بمتصفح Pi Browser فقط" : "Pi Browser Exclusive"}
-          </span>
-          <strong style={{ fontSize: "16px", color: text }}>
-            {isAr
-              ? "الوصول من المتصفحات الخارجية محظور"
-              : "External Browser Access Blocked"}
-          </strong>
+            {user.username.slice(0, 1).toUpperCase()}
+          </div>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <span style={{ fontWeight: 800, fontSize: "13px" }}>
+                @{user.username}
+              </span>
+              <span
+                style={{
+                  fontSize: "10px",
+                  fontWeight: 700,
+                  padding: "2px 7px",
+                  borderRadius: "999px",
+                  background: tierInfo.bg,
+                  color: tierInfo.color,
+                }}
+              >
+                {tierInfo.label}
+              </span>
+            </div>
+            <div style={{ fontSize: "11px", color: textSub }}>
+              {isAr
+                ? `المُعرّف العام في البلاغات: ${myProfile?.alias || "مُعمّى لحماية خصوصيتك"}`
+                : `Public Report Alias: ${myProfile?.alias || "Anonymized for privacy"}`}
+            </div>
+          </div>
         </div>
 
-        <p style={{ margin: 0, fontSize: "13px", color: muted, lineHeight: 1.7 }}>
-          {isPiUserAgent()
-            ? isAr
-              ? "تم رصد Pi Browser ولكن Pi SDK لم يكتمل تحميله. أعد تحميل الصفحة داخل Pi Browser."
-              : "Pi Browser detected, but Pi SDK did not finish loading. Please reload inside Pi Browser."
-            : isAr
-              ? "لضمان مصداقية الفحص ومنع البلاغات الوهمية، لا يعمل تطبيق TrustMesh خارج Pi Browser. انسخ الرابط وافتحه مباشرة داخل متصفح Pi Browser ثم سجّل الدخول بحسابك."
-              : "To guarantee authentic checks and prevent spoofed reports, TrustMesh does not operate outside Pi Browser. Copy the URL, open it inside Pi Browser, and sign in with your Pi account."}
-        </p>
-
-        <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-          <button
-            type="button"
-            onClick={() => void handleCopyAppUrl()}
-            style={{
-              minHeight: "42px",
-              padding: "9px 16px",
-              borderRadius: "10px",
-              border: "none",
-              backgroundColor: accent,
-              color: isDark ? "#06101d" : "#ffffff",
-              fontSize: "13px",
-              fontWeight: 700,
-              cursor: "pointer",
-            }}
-          >
-            {copiedLink
-              ? isAr
-                ? "تم نسخ رابط التطبيق"
-                : "App URL Copied"
-              : isAr
-                ? "نسخ الرابط لفتحه في Pi Browser"
-                : "Copy URL for Pi Browser"}
-          </button>
-        </div>
-      </section>
+        <button
+          type="button"
+          onClick={() => onUserChange(null)}
+          style={{
+            padding: "6px 10px",
+            borderRadius: "8px",
+            border: `1px solid ${borderCol}`,
+            background: "transparent",
+            color: textSub,
+            fontSize: "11px",
+            fontWeight: 700,
+            cursor: "pointer",
+          }}
+        >
+          {isAr ? "تسجيل الخروج" : "Sign out"}
+        </button>
+      </div>
     );
   }
 
   return (
-    <section
+    <div
       style={{
-        backgroundColor: cardBg,
-        border: `1px solid ${border}`,
-        borderRadius: "16px",
-        padding: "16px 18px",
-        display: "grid",
-        gap: "10px",
+        background: cardBg,
+        border: `1px solid ${borderCol}`,
+        borderRadius: "14px",
+        padding: "13px 15px",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: "12px",
+        flexWrap: "wrap",
       }}
     >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          flexWrap: "wrap",
-          gap: "12px",
-        }}
-      >
-        <div style={{ display: "grid", gap: "4px" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            <strong style={{ fontSize: "15px", color: text }}>
-              {isAr ? "المصادقة الرسمية عبر Pi Browser" : "Official Pi Browser Authentication"}
-            </strong>
-            <span
-              style={{
-                fontSize: "11px",
-                fontWeight: 700,
-                padding: "3px 9px",
-                borderRadius: "999px",
-                backgroundColor: "rgba(16, 185, 129, 0.14)",
-                color: isDark ? "#34d399" : "#047857",
-              }}
-            >
-              {isAr ? "Pi Browser متصل" : "Pi Browser Connected"}
-            </span>
-          </div>
-          <div style={{ fontSize: "13px", color: muted }}>
-            {user
-              ? isAr
-                ? `حساب موثّق: @${user.username} — صلاحية username فقط بدون Passphrase.`
-                : `Verified account: @${user.username} — username scope only, zero Passphrase.`
-              : isAr
-                ? "سجّل الدخول بحسابك في Pi لتفعيل أدوات الفحص وإرسال البلاغات الموثقة."
-                : "Sign in with your Pi account to unlock live scanning and verified reporting."}
-          </div>
+      <div style={{ flex: "1 1 210px" }}>
+        <div style={{ fontWeight: 800, fontSize: "13px" }}>
+          {isPiBrowser
+            ? isAr
+              ? "حساب Pi غير مربوط"
+              : "Pi Account Not Connected"
+            : isAr
+              ? "وضع التصفح العام (قراءة وفحص)"
+              : "Public Preview Mode (Scan & Browse)"}
         </div>
-
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
-          {user ? (
-            <button
-              type="button"
-              onClick={handleSignOut}
-              style={{
-                minHeight: "40px",
-                padding: "8px 14px",
-                borderRadius: "10px",
-                border: `1px solid ${border}`,
-                backgroundColor: cardSoft,
-                color: text,
-                fontSize: "13px",
-                fontWeight: 600,
-                cursor: "pointer",
-              }}
-            >
-              {isAr ? "تسجيل الخروج" : "Sign Out"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => void handlePiSignIn()}
-              style={{
-                minHeight: "40px",
-                padding: "8px 16px",
-                borderRadius: "10px",
-                border: "none",
-                backgroundColor: accent,
-                color: isDark ? "#06101d" : "#ffffff",
-                fontSize: "13px",
-                fontWeight: 700,
-                cursor: loading ? "not-allowed" : "pointer",
-              }}
-            >
-              {loading
-                ? isAr
-                  ? "جاري التحقق الرسمي..."
-                  : "Verifying..."
-                : isAr
-                  ? "تسجيل الدخول عبر Pi"
-                  : "Sign in with Pi"}
-            </button>
-          )}
+        <div style={{ fontSize: "11.5px", color: textSub, marginTop: "2px", lineHeight: 1.5 }}>
+          {isPiBrowser
+            ? isAr
+              ? "اربط حسابك لتفعيل إرسال البلاغات الموثقة وتتبع مستوى مصداقيتك."
+              : "Connect your Pioneer account to submit verified reports and track credibility."
+            : isAr
+              ? "يمكنك فحص المحافظ والروابط بحرية. لتقديم بلاغ، افتح التطبيق من متصفح Pi."
+              : "You can scan wallets & links freely. Open in Pi Browser to file reports."}
         </div>
+        {authError && (
+          <div style={{ fontSize: "11px", color: "#f87171", marginTop: "4px" }}>
+            {authError}
+          </div>
+        )}
       </div>
 
-      {statusNote && (
-        <div
+      {isPiBrowser && (
+        <button
+          type="button"
+          disabled={!sdkReady || authenticating}
+          onClick={handleConnectPi}
           style={{
-            fontSize: "12px",
-            color: muted,
-            backgroundColor: cardSoft,
-            border: `1px solid ${border}`,
+            padding: "9px 14px",
             borderRadius: "10px",
-            padding: "8px 12px",
+            border: "none",
+            background: "linear-gradient(135deg, #f59e0b, #d97706)",
+            color: "#111827",
+            fontWeight: 800,
+            fontSize: "12px",
+            cursor: authenticating ? "wait" : "pointer",
+            opacity: !sdkReady || authenticating ? 0.7 : 1,
+            whiteSpace: "nowrap",
           }}
         >
-          {statusNote}
-        </div>
+          {authenticating
+            ? isAr
+              ? "جاري الربط..."
+              : "Connecting..."
+            : isAr
+              ? "ربط حساب Pi"
+              : "Connect Pi"}
+        </button>
       )}
-    </section>
+    </div>
   );
 }
