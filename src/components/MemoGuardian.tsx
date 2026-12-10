@@ -1,140 +1,255 @@
+// Updated: 2026-12-10
 "use client";
 
 import React, { useState } from "react";
 import type { MemoAlertItem } from "@/types/security";
 
-interface MemoGuardResponse {
-  walletAddress: string;
-  alerts: MemoAlertItem[];
-  note?: string;
+interface MemoGuardianProps {
+  isAr?: boolean;
+  defaultWallet?: string;
 }
 
-export function MemoGuardian() {
-  const [walletAddress, setWalletAddress] = useState("");
+interface MemoGuardApiResult {
+  wallet: string;
+  inspectedTransactions: number;
+  suspiciousCount: number;
+  alerts: MemoAlertItem[];
+}
+
+type AlertRecord = MemoAlertItem & {
+  id?: string;
+  txId?: string;
+  txHash?: string;
+  createdAt?: string;
+  from?: string;
+  fromAccount?: string;
+  to?: string;
+  amount?: string;
+  memoText?: string;
+  memo?: string;
+  risk?: "high" | "medium" | "low";
+  reasonAr?: string;
+  reasonEn?: string;
+  suspiciousReason?: string;
+};
+
+export default function MemoGuardian({
+  isAr = true,
+  defaultWallet = "",
+}: MemoGuardianProps) {
+  const [wallet, setWallet] = useState(defaultWallet);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [data, setData] = useState<MemoGuardResponse | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [data, setData] = useState<MemoGuardApiResult | null>(null);
 
   async function handleInspect(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
-    setData(null);
+    setErrorMsg(null);
 
-    const trimmed = walletAddress.trim();
-    if (!trimmed) {
-      setError("يرجى إدخال عنوان محفظة يبدأ بـ G لفحص معاملات الـ Memo.");
+    const cleanWallet = wallet.trim();
+    if (!cleanWallet) {
+      setErrorMsg(
+        isAr
+          ? "يرجى إدخال عنوان محفظة Pi لفحص رسائل Memo."
+          : "Please enter a Pi wallet address to inspect transaction memos."
+      );
       return;
     }
 
     setLoading(true);
     try {
-      const res = await fetch("/api/memo-guard", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ walletAddress: trimmed }),
-      });
-      const json = await res.json();
-
+      const res = await fetch(
+        `/api/memo-guard?wallet=${encodeURIComponent(cleanWallet)}`,
+        { cache: "no-store" }
+      );
+      const payload = await res.json();
       if (!res.ok) {
-        setError(json.error || "تعذر فحص معاملات الـ Memo.");
+        setErrorMsg(
+          payload?.error ||
+            (isAr ? "تعذر إتمام فحص الرسائل." : "Failed to inspect memos.")
+        );
+        setData(null);
       } else {
-        setData(json as MemoGuardResponse);
+        setData(payload as MemoGuardApiResult);
       }
     } catch {
-      setError("حدث خطأ أثناء الاتصال بخدمة حارس الميمو.");
+      setErrorMsg(
+        isAr
+          ? "حدث خطأ في الاتصال بالخادم أثناء الفحص."
+          : "Network error while inspecting wallet memos."
+      );
+      setData(null);
     } finally {
       setLoading(false);
     }
   }
 
   return (
-    <section
+    <div
+      dir={isAr ? "rtl" : "ltr"}
       style={{
-        border: "1px solid #e5e7eb",
-        borderRadius: "12px",
-        padding: "18px",
-        backgroundColor: "#ffffff",
+        border: "1px solid rgba(148, 163, 184, 0.25)",
+        borderRadius: "14px",
+        padding: "16px",
+        background: "rgba(15, 23, 42, 0.55)",
       }}
     >
-      <h2 style={{ marginTop: 0, fontSize: "18px" }}>2. حارس الميمو (Memo Guardian)</h2>
-      <p style={{ color: "#4b5563", fontSize: "14px", marginTop: "4px" }}>
-        رصد المعاملات الواردة لعنوان عام والتحقق من وجود مبالغ Dust ضئيلة أو نصوص Memo مشبوهة.
-      </p>
+      <div style={{ marginBottom: "12px" }}>
+        <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+          {isAr
+            ? "حارس رسائل المعاملات (Memo Guardian)"
+            : "Transaction Memo Guardian"}
+        </h3>
+        <p style={{ margin: "4px 0 0", fontSize: "13px", opacity: 0.85 }}>
+          {isAr
+            ? "فحص رسائل Memo الواردة على معاملات المحفظة لرصد روابط التصيّد أو رسائل الاستدراج."
+            : "Inspect wallet transaction memos for phishing links or deceptive bait messages."}
+        </p>
+      </div>
 
-      <form onSubmit={handleInspect} style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px" }}>
+      <form
+        onSubmit={handleInspect}
+        style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}
+      >
         <input
           type="text"
-          value={walletAddress}
-          onChange={(e) => setWalletAddress(e.target.value)}
-          placeholder="عنوان المحفظة العام (يبدأ بحرف G)"
-          aria-label="عنوان المحفظة لفحص الميمو"
+          value={wallet}
+          onChange={(e) => setWallet(e.target.value)}
+          placeholder={
+            isAr
+              ? "عنوان المحفظة (يبدأ بـ G أو M)"
+              : "Wallet address (starts with G or M)"
+          }
           style={{
             flex: "1 1 240px",
             padding: "10px 12px",
-            borderRadius: "8px",
-            border: "1px solid #d1d5db",
-            fontSize: "14px",
+            borderRadius: "10px",
+            border: "1px solid rgba(148, 163, 184, 0.35)",
+            background: "rgba(2, 6, 23, 0.75)",
+            color: "inherit",
+            fontSize: "13px",
           }}
         />
         <button
           type="submit"
           disabled={loading}
           style={{
-            padding: "10px 18px",
-            borderRadius: "8px",
+            padding: "10px 16px",
+            borderRadius: "10px",
             border: "none",
-            backgroundColor: "#111827",
-            color: "#ffffff",
-            fontWeight: 600,
+            fontWeight: 700,
+            fontSize: "13px",
             cursor: loading ? "not-allowed" : "pointer",
+            background: "#eab308",
+            color: "#0f172a",
           }}
         >
-          {loading ? "جاري الرصد..." : "فحص الميمو"}
+          {loading
+            ? isAr
+              ? "جاري الفحص..."
+              : "Scanning..."
+            : isAr
+              ? "فحص الـ Memo"
+              : "Scan Memos"}
         </button>
       </form>
 
-      {error && (
-        <p style={{ color: "#dc2626", marginTop: "10px", fontSize: "14px" }}>{error}</p>
+      {errorMsg && (
+        <div
+          style={{
+            marginTop: "10px",
+            padding: "10px 12px",
+            borderRadius: "10px",
+            background: "rgba(239, 68, 68, 0.16)",
+            border: "1px solid rgba(239, 68, 68, 0.45)",
+            fontSize: "13px",
+          }}
+        >
+          {errorMsg}
+        </div>
       )}
 
       {data && (
         <div style={{ marginTop: "14px" }}>
-          {data.note && (
-            <p style={{ fontSize: "13px", color: "#4b5563", backgroundColor: "#f9fafb", padding: "10px", borderRadius: "8px" }}>
-              {data.note}
-            </p>
-          )}
+          <div
+            style={{
+              display: "flex",
+              gap: "12px",
+              flexWrap: "wrap",
+              fontSize: "12px",
+              opacity: 0.9,
+              marginBottom: "10px",
+            }}
+          >
+            <span>
+              {isAr ? "المعاملات المفحوصة:" : "Inspected Txs:"}{" "}
+              <strong>{data.inspectedTransactions}</strong>
+            </span>
+            <span>
+              {isAr ? "التنبيهات المشبوهة:" : "Suspicious Alerts:"}{" "}
+              <strong>{data.suspiciousCount}</strong>
+            </span>
+          </div>
 
           {data.alerts.length === 0 ? (
-            <p style={{ fontSize: "14px", color: "#374151" }}>لا توجد معاملات واردة حديثة معروضة لهذا العنوان.</p>
+            <div
+              style={{
+                padding: "12px",
+                borderRadius: "10px",
+                background: "rgba(34, 197, 94, 0.12)",
+                border: "1px solid rgba(34, 197, 94, 0.35)",
+                fontSize: "13px",
+              }}
+            >
+              {isAr
+                ? "لم يتم رصد رسائل Memo مشبوهة في المعاملات المفحوصة."
+                : "No suspicious transaction memos detected in inspected transactions."}
+            </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
-              {data.alerts.map((item) => {
-                const isFlagged = Boolean(item.suspiciousReason);
+            <div
+              style={{ display: "flex", flexDirection: "column", gap: "10px" }}
+            >
+              {data.alerts.map((rawItem, idx) => {
+                const item = rawItem as AlertRecord;
+                const reasonText =
+                  (isAr ? item.reasonAr : item.reasonEn) ||
+                  item.suspiciousReason ||
+                  (isAr
+                    ? "رسالة معاملة مشبوهة تستدعي الحذر."
+                    : "Suspicious memo detected.");
+                const memoContent = item.memoText || item.memo || "";
+                const rowKey =
+                  item.id || item.txId || item.txHash || `memo-alert-${idx}`;
+
                 return (
                   <div
-                    key={item.txId}
+                    key={rowKey}
                     style={{
                       padding: "12px",
                       borderRadius: "10px",
-                      backgroundColor: isFlagged ? "#fffbeb" : "#f9fafb",
-                      border: `1px solid ${isFlagged ? "#f59e0b" : "#e5e7eb"}`,
-                      fontSize: "13.5px",
+                      background: "rgba(239, 68, 68, 0.12)",
+                      border: "1px solid rgba(239, 68, 68, 0.35)",
+                      fontSize: "13px",
                     }}
                   >
-                    <div style={{ display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "6px" }}>
-                      <strong>المبلغ: {item.amount}</strong>
-                      <span style={{ color: "#6b7280" }}>{new Date(item.createdAt).toLocaleString("ar-EG")}</span>
+                    <div style={{ fontWeight: 700, marginBottom: "4px" }}>
+                      {reasonText}
                     </div>
-                    <div style={{ marginTop: "6px", wordBreak: "break-all" }}>
-                      <strong>من:</strong> {item.fromAccount}
-                    </div>
-                    <div style={{ marginTop: "4px" }}>
-                      <strong>Memo:</strong> {item.memo ? item.memo : "لا يوجد نص Memo"}
-                    </div>
-                    {item.suspiciousReason && (
-                      <div style={{ marginTop: "8px", color: "#b45309", fontWeight: 600 }}>
-                        تنبيه: {item.suspiciousReason}
+                    {memoContent && (
+                      <div style={{ fontSize: "12px", opacity: 0.9 }}>
+                        {isAr ? "نص الرسالة:" : "Memo:"} {memoContent}
+                      </div>
+                    )}
+                    {item.txHash && (
+                      <div
+                        style={{
+                          fontSize: "11px",
+                          opacity: 0.75,
+                          marginTop: "4px",
+                          wordBreak: "break-all",
+                        }}
+                      >
+                        Tx: {item.txHash}
                       </div>
                     )}
                   </div>
@@ -144,6 +259,6 @@ export function MemoGuardian() {
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }
