@@ -6,11 +6,15 @@ interface RedisConfig {
 }
 
 export interface TrustMeshRedisClient {
-  get: (key: string) => Promise<string | null>;
+  get: <T = string>(key: string) => Promise<T | null>;
   set: (key: string, value: string, exSeconds?: number) => Promise<void>;
   del: (key: string) => Promise<void>;
-  getJson: <T>(key: string) => Promise<T | null>;
-  setJson: <T>(key: string, value: T, exSeconds?: number) => Promise<void>;
+  getJson: <T = unknown>(key: string) => Promise<T | null>;
+  setJson: <T = unknown>(key: string, value: T, exSeconds?: number) => Promise<void>;
+  hget: <T = unknown>(key: string, field: string) => Promise<T | null>;
+  hset: (key: string, field: string, value: unknown) => Promise<void>;
+  hgetall: <T = Record<string, unknown>>(key: string) => Promise<T>;
+  hdel: (key: string, field: string) => Promise<void>;
   zadd: (key: string, score: number, member: string) => Promise<void>;
   zrange: (key: string, start: number, stop: number) => Promise<string[]>;
   incr: (key: string) => Promise<number>;
@@ -70,10 +74,29 @@ async function execRedisCommand(command: unknown[]): Promise<unknown> {
   return data?.result;
 }
 
-export async function redisGet(key: string): Promise<string | null> {
+function parseMaybeJson<T>(raw: unknown): T | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return raw as unknown as T;
+    }
+  }
+  return raw as T;
+}
+
+export async function redisGet<T = string>(key: string): Promise<T | null> {
   const result = await execRedisCommand(["GET", key]);
   if (result === null || result === undefined) return null;
-  return typeof result === "string" ? result : JSON.stringify(result);
+  if (typeof result === "string") {
+    try {
+      return JSON.parse(result) as T;
+    } catch {
+      return result as unknown as T;
+    }
+  }
+  return result as T;
 }
 
 export async function redisSet(
@@ -92,24 +115,76 @@ export async function redisDel(key: string): Promise<void> {
   await execRedisCommand(["DEL", key]);
 }
 
-export async function redisGetJson<T>(key: string): Promise<T | null> {
-  const raw = await redisGet(key);
-  if (raw === null) return null;
-
+export async function redisGetJson<T = unknown>(key: string): Promise<T | null> {
+  const raw = await execRedisCommand(["GET", key]);
+  if (raw === null || raw === undefined) return null;
+  const str = typeof raw === "string" ? raw : JSON.stringify(raw);
   try {
-    return JSON.parse(raw) as T;
+    return JSON.parse(str) as T;
   } catch {
-    return raw as unknown as T;
+    return str as unknown as T;
   }
 }
 
-export async function redisSetJson<T>(
+export async function redisSetJson<T = unknown>(
   key: string,
   value: T,
   exSeconds?: number
 ): Promise<void> {
   const serialized = JSON.stringify(value);
   await redisSet(key, serialized, exSeconds);
+}
+
+export async function redisHGet<T = unknown>(
+  key: string,
+  field: string
+): Promise<T | null> {
+  const result = await execRedisCommand(["HGET", key, field]);
+  return parseMaybeJson<T>(result);
+}
+
+export async function redisHSet(
+  key: string,
+  field: string,
+  value: unknown
+): Promise<void> {
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
+  await execRedisCommand(["HSET", key, field, serialized]);
+}
+
+export async function redisHGetAll<T = Record<string, unknown>>(
+  key: string
+): Promise<T> {
+  const result = await execRedisCommand(["HGETALL", key]);
+  const output: Record<string, unknown> = {};
+
+  if (!result) {
+    return output as T;
+  }
+
+  if (Array.isArray(result)) {
+    for (let i = 0; i < result.length; i += 2) {
+      const field = String(result[i] ?? "");
+      const val = result[i + 1];
+      if (field) {
+        output[field] = parseMaybeJson(val);
+      }
+    }
+    return output as T;
+  }
+
+  if (typeof result === "object") {
+    for (const [field, val] of Object.entries(result as Record<string, unknown>)) {
+      output[field] = parseMaybeJson(val);
+    }
+    return output as T;
+  }
+
+  return output as T;
+}
+
+export async function redisHDel(key: string, field: string): Promise<void> {
+  await execRedisCommand(["HDEL", key, field]);
 }
 
 export async function redisZAdd(
@@ -142,6 +217,10 @@ export function getRedisClient(): TrustMeshRedisClient {
     del: redisDel,
     getJson: redisGetJson,
     setJson: redisSetJson,
+    hget: redisHGet,
+    hset: redisHSet,
+    hgetall: redisHGetAll,
+    hdel: redisHDel,
     zadd: redisZAdd,
     zrange: redisZRange,
     incr: redisIncr,
