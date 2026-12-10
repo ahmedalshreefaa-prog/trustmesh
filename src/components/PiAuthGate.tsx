@@ -34,7 +34,7 @@ function getPiSdk(): PiSdkInstance | undefined {
   return (window as unknown as { Pi?: PiSdkInstance }).Pi;
 }
 
-export default function PiAuthGate({
+export function PiAuthGate({
   isAr = true,
   onAuthenticated,
   onContinueGuest,
@@ -226,3 +226,5 @@ export default function PiAuthGate({
     </div>
   );
 }
+
+export default PiAuthGate;
