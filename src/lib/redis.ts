@@ -5,6 +5,17 @@ interface RedisConfig {
   token: string;
 }
 
+export interface TrustMeshRedisClient {
+  get: (key: string) => Promise<string | null>;
+  set: (key: string, value: string, exSeconds?: number) => Promise<void>;
+  del: (key: string) => Promise<void>;
+  getJson: <T>(key: string) => Promise<T | null>;
+  setJson: <T>(key: string, value: T, exSeconds?: number) => Promise<void>;
+  zadd: (key: string, score: number, member: string) => Promise<void>;
+  zrange: (key: string, start: number, stop: number) => Promise<string[]>;
+  incr: (key: string) => Promise<number>;
+}
+
 function getRedisConfig(): RedisConfig {
   const url = (
     process.env.UPSTASH_REDIS_REST_URL ||
@@ -117,4 +128,22 @@ export async function redisZRange(
   const result = await execRedisCommand(["ZRANGE", key, String(start), String(stop)]);
   if (!Array.isArray(result)) return [];
   return result.map((item) => String(item));
+}
+
+export async function redisIncr(key: string): Promise<number> {
+  const result = await execRedisCommand(["INCR", key]);
+  return typeof result === "number" ? result : Number(result || 0);
+}
+
+export function getRedisClient(): TrustMeshRedisClient {
+  return {
+    get: redisGet,
+    set: redisSet,
+    del: redisDel,
+    getJson: redisGetJson,
+    setJson: redisSetJson,
+    zadd: redisZAdd,
+    zrange: redisZRange,
+    incr: redisIncr,
+  };
 }
