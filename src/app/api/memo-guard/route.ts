@@ -1,11 +1,18 @@
 // Updated: 2026-12-10
 import { NextRequest, NextResponse } from "next/server";
-import type { MemoAlertItem, MemoGuardResponse } from "@/types/security";
+import type { MemoAlertItem } from "@/types/security";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const HORIZON_MAINNET = "https://api.mainnet.minepi.com";
+
+interface MemoGuardPayload {
+  wallet: string;
+  inspectedTransactions: number;
+  suspiciousCount: number;
+  alerts: MemoAlertItem[];
+}
 
 function isValidWallet(val: string): boolean {
   return /^G[A-Z2-7]{55}$/.test(val.trim()) || /^M[A-Z2-7]{68}$/.test(val.trim());
@@ -106,7 +113,7 @@ export async function GET(req: NextRequest) {
       }
     }
 
-    const response: MemoGuardResponse = {
+    const response: MemoGuardPayload = {
       wallet,
       inspectedTransactions,
       suspiciousCount: alerts.length,
