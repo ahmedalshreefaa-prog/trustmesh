@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import PiAuthGate from "@/components/PiAuthGate";
+import { PiAuthGate } from "@/components/PiAuthGate";
 import type {
   MemoAlertItem,
   PiAuthenticatedUser,
