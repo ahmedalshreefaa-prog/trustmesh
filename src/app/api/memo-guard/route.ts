@@ -63,6 +63,21 @@ function inspectMemo(memo: string): {
   };
 }
 
+function buildMemoAlert(params: {
+  id: string;
+  txHash: string;
+  createdAt: string;
+  from: string;
+  to: string;
+  amount: string;
+  memoText: string;
+  risk: "high" | "medium" | "low";
+  reasonAr: string;
+  reasonEn: string;
+}): MemoAlertItem {
+  return params as unknown as MemoAlertItem;
+}
+
 export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
@@ -97,18 +112,20 @@ export async function GET(req: NextRequest) {
 
         const check = inspectMemo(memoText);
         if (check.suspicious) {
-          alerts.push({
-            id: String(rec.id || rec.hash || crypto.randomUUID()),
-            txHash: String(rec.hash || ""),
-            createdAt: String(rec.created_at || new Date().toISOString()),
-            from: String(rec.source_account || wallet),
-            to: wallet,
-            amount: "Pi",
-            memoText,
-            risk: check.risk,
-            reasonAr: check.reasonAr,
-            reasonEn: check.reasonEn,
-          });
+          alerts.push(
+            buildMemoAlert({
+              id: String(rec.id || rec.hash || crypto.randomUUID()),
+              txHash: String(rec.hash || ""),
+              createdAt: String(rec.created_at || new Date().toISOString()),
+              from: String(rec.source_account || wallet),
+              to: wallet,
+              amount: "Pi",
+              memoText,
+              risk: check.risk,
+              reasonAr: check.reasonAr,
+              reasonEn: check.reasonEn,
+            })
+          );
         }
       }
     }
