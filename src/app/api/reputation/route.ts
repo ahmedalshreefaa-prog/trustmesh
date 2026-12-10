@@ -1,6 +1,6 @@
 // Updated: 2026-12-10
 import { NextRequest, NextResponse } from "next/server";
-import { Redis } from "@upstash/redis";
+import { getRedisClient } from "@/lib/redis";
 import type {
   CredibilityTier,
   RegistrySummaryItem,
@@ -23,15 +23,6 @@ interface StoredReporterRecord {
   rejectedOrDisputedReports: number;
   lastReportDate: string;
   reportsToday: number;
-}
-
-function getRedisClient(): Redis | null {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "";
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "";
-  if (!url || !token) return null;
-  return new Redis({ url, token });
 }
 
 function computeTier(score: number): CredibilityTier {
@@ -73,8 +64,10 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ stats, result: null });
     }
 
-    // 1. Search by Pioneer Alias (e.g. "Pioneer #4594" or "#4594" or "4594")
-    const normalizedCode = query.replace(/^pioneer\s*#?/i, "").replace(/^#/, "").toUpperCase();
+    const normalizedCode = query
+      .replace(/^pioneer\s*#?/i, "")
+      .replace(/^#/, "")
+      .toUpperCase();
     const matchedReporter = allReporters.find(
       (rep) =>
         rep.alias.toUpperCase() === query.toUpperCase() ||
@@ -98,8 +91,11 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    // 2. Search by Wallet or Domain in Registry
-    const cleanTarget = query.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").split("/")[0];
+    const cleanTarget = query
+      .toLowerCase()
+      .replace(/^https?:\/\//, "")
+      .replace(/^www\./, "")
+      .split("/")[0];
     const matchedTarget =
       registryMap?.[query] ||
       registryMap?.[cleanTarget] ||
@@ -136,7 +132,8 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const target = typeof body?.target === "string" ? body.target.trim() : "";
-    const reason = typeof body?.reason === "string" ? body.reason.trim().slice(0, 400) : "";
+    const reason =
+      typeof body?.reason === "string" ? body.reason.trim().slice(0, 400) : "";
 
     if (!target || !reason) {
       return NextResponse.json(
