@@ -1,7 +1,7 @@
 // Updated: 2026-12-10
 import { NextRequest, NextResponse } from "next/server";
-import { Redis } from "@upstash/redis";
 import crypto from "crypto";
+import { getRedisClient } from "@/lib/redis";
 import type {
   CredibilityTier,
   PublicReportItem,
@@ -34,15 +34,6 @@ interface StoredReporterRecord {
   rejectedOrDisputedReports: number;
   lastReportDate: string;
   reportsToday: number;
-}
-
-function getRedisClient(): Redis | null {
-  const url =
-    process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || "";
-  const token =
-    process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || "";
-  if (!url || !token) return null;
-  return new Redis({ url, token });
 }
 
 function hashIdentity(uid: string): string {
@@ -133,7 +124,6 @@ async function verifyTransactionOnHorizon(
     }
 
     if (targetType === "wallet") {
-      // Check operations to verify the suspect wallet was actually involved in this transaction
       const opsRes = await fetch(
         `${HORIZON_MAINNET}/transactions/${encodeURIComponent(cleanHash)}/operations`,
         { cache: "no-store" }
@@ -151,7 +141,10 @@ async function verifyTransactionOnHorizon(
             String(op.source_account || "").toUpperCase() === targetUpper
         );
 
-        if (!involvesTarget && String(txData.source_account || "").toUpperCase() !== targetUpper) {
+        if (
+          !involvesTarget &&
+          String(txData.source_account || "").toUpperCase() !== targetUpper
+        ) {
           return {
             valid: false,
             reason:
@@ -171,9 +164,11 @@ async function verifyTransactionOnHorizon(
 }
 
 function sanitizeSummary(raw: string): string {
-  // Strip phone numbers or email-like PII to comply with privacy & anti-doxxing rules
   return raw
-    .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g, "[email-redacted]")
+    .replace(
+      /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+      "[email-redacted]"
+    )
     .replace(/\+?\d[\d\s-]{8,}\d/g, "[phone-redacted]")
     .trim()
     .slice(0, 420);
@@ -316,7 +311,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Validate wallet format if wallet report
     let normalizedTarget = rawTarget;
     if (targetType === "wallet") {
       if (!/^[GM][A-Z2-7]{55,68}$/.test(rawTarget)) {
@@ -325,7 +319,6 @@ export async function POST(req: NextRequest) {
           { status: 400 }
         );
       }
-      // Verify wallet actually exists on Pi Mainnet before accepting report
       const acctRes = await fetch(
         `${HORIZON_MAINNET}/accounts/${encodeURIComponent(rawTarget)}`,
         { cache: "no-store" }
@@ -368,7 +361,6 @@ export async function POST(req: NextRequest) {
     const alias = buildAnonymizedAlias(reporterHash);
     const today = new Date().toISOString().slice(0, 10);
 
-    // Load or initialize reporter credibility profile
     const existingProfile = await redis.hget<StoredReporterRecord>(
       REPORTERS_KEY,
       reporterHash
@@ -390,7 +382,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Prevent duplicate report by same user on same target
     const dedupeKey = `${reporterHash}:${normalizedTarget}`;
     const alreadyReported = await redis.sismember(DEDUPE_SET_KEY, dedupeKey);
     if (alreadyReported) {
@@ -400,7 +391,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Optional On-Chain Transaction Hash Verification
     let verificationStatus: VerificationStatus = "pending_review";
     let credibilityDelta = 0;
 
@@ -411,7 +401,6 @@ export async function POST(req: NextRequest) {
         targetType
       );
       if (!txCheck.valid) {
-        // Penalize invalid/fabricated TxHash submission slightly to deter fake reports
         const penalizedScore = Math.max(10, currentScore - 8);
         await redis.hset(REPORTERS_KEY, {
           [reporterHash]: {
@@ -465,7 +454,6 @@ export async function POST(req: NextRequest) {
       createdAt: nowIso,
     };
 
-    // Update Registry Summary
     const existingReg = await redis.hget<RegistrySummaryItem>(
       REGISTRY_KEY,
       normalizedTarget
@@ -507,7 +495,6 @@ export async function POST(req: NextRequest) {
       lastUpdated: today,
     };
 
-    // Persist atomically
     await Promise.all([
       redis.lpush(REPORTS_LIST_KEY, newRecord),
       redis.ltrim(REPORTS_LIST_KEY, 0, 199),
@@ -545,9 +532,6 @@ export async function POST(req: NextRequest) {
   }
 }
 
-/**
- * Allows a verified Pioneer to withdraw/delete their own report (Privacy & Right to Erasure).
- */
 export async function DELETE(req: NextRequest) {
   try {
     const authHeader = req.headers.get("authorization") || "";
@@ -596,7 +580,6 @@ export async function DELETE(req: NextRequest) {
       await redis.rpush(REPORTS_LIST_KEY, ...remainingReports);
     }
 
-    // Remove dedupe lock & update registry count
     await redis.srem(
       DEDUPE_SET_KEY,
       `${reporterHash}:${targetReport.suspectWalletOrUrl}`
