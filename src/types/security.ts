@@ -17,6 +17,7 @@ export type VerificationStatus =
   | "disputed"
   | "rejected"
   | "confirmed"
+  | "on_chain_verified"
   | string;
 
 export interface PiAuthenticatedUser {
@@ -57,6 +58,8 @@ export interface RegistrySummaryItem {
   riskLevel?: RiskLevel;
   verificationStatus?: VerificationStatus;
   reportsCount?: number;
+  reportersCount?: number;
+  verifiedReportersCount?: number;
   lastReportedAt?: string;
   [key: string]: unknown;
 }
