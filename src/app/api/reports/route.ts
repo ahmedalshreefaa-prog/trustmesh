@@ -134,7 +134,9 @@ export async function GET(req: NextRequest) {
 
     const publicReports = reports.map(toPublicReport);
     const registryItems = Object.values(registryMap).sort(
-      (a, b) => (b.reportsCount || 0) - (a.reportsCount || 0)
+      (a, b) =>
+        (b.reportersCount ?? b.reportsCount ?? 0) -
+        (a.reportersCount ?? a.reportsCount ?? 0)
     );
 
     let myProfile: ReporterProfileSummary | null = null;
@@ -265,12 +267,19 @@ export async function POST(req: NextRequest) {
       )) || {};
 
     const existingEntry = registryMap[target];
+    const nextReportersCount = (existingEntry?.reportersCount ?? existingEntry?.reportsCount ?? 0) + 1;
+    const isVerifiedReporter = tier === "verified_sentinel" || tier === "trusted_scout";
+    const nextVerifiedReportersCount =
+      (existingEntry?.verifiedReportersCount ?? 0) + (isVerifiedReporter ? 1 : 0);
+
     registryMap[target] = {
       target,
       category,
       riskLevel,
       verificationStatus: existingEntry?.verificationStatus || "pending",
-      reportsCount: (existingEntry?.reportsCount || 0) + 1,
+      reportsCount: nextReportersCount,
+      reportersCount: nextReportersCount,
+      verifiedReportersCount: nextVerifiedReportersCount,
       lastReportedAt: nowIso,
     };
     await redisSetJson(REGISTRY_MAP_KEY, registryMap);
