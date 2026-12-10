@@ -1124,8 +1124,8 @@ export default function TrustMeshPage() {
                       }}
                     >
                       {isAr
-                        ? `يُسجّل البلاغ باسمك الموثق (@${user.username})، ويُسمح ببلاغ واحد فقط لكل حساب على نفس الهدف لمنع التلاعب.`
-                        : `Submitted under your verified identity (@${user.username}). Strict 1-report-per-Pioneer limit per target prevents abuse.`}
+                        ? `يُسجّل البلاغ باسمك الموثق (@${user?.username ?? ""})، ويُسمح ببلاغ واحد فقط لكل حساب على نفس الهدف لمنع التلاعب.`
+                        : `Submitted under your verified identity (@${user?.username ?? ""}). Strict 1-report-per-Pioneer limit per target prevents abuse.`}
                     </p>
                   </div>
 
