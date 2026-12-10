@@ -1,182 +1,123 @@
-import { NextResponse } from "next/server";
-import type { MemoAlertItem } from "@/types/security";
-import { isValidPiWalletAddress } from "@/lib/pi-chain";
+// Updated: 2026-12-10
+import { NextRequest, NextResponse } from "next/server";
+import type { MemoAlertItem, MemoGuardResponse } from "@/types/security";
 
-interface HorizonPaymentRecord {
-  id: string;
-  created_at: string;
-  from?: string;
-  source_account?: string;
-  amount?: string;
-  asset_type?: string;
-  transaction_hash?: string;
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const HORIZON_MAINNET = "https://api.mainnet.minepi.com";
+
+function isValidWallet(val: string): boolean {
+  return /^G[A-Z2-7]{55}$/.test(val.trim()) || /^M[A-Z2-7]{68}$/.test(val.trim());
 }
 
-interface HorizonTransactionRecord {
-  memo?: string;
-  memo_type?: string;
-}
-
-async function verifyPiOfficialToken(authHeader: string | null): Promise<boolean> {
-  const token = (authHeader || "").replace(/^Bearer\s+/i, "").trim();
-  if (!token || token.length < 10) return false;
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 6000);
-  try {
-    const res = await fetch("https://api.minepi.com/v2/me", {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-      },
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    clearTimeout(timer);
-    if (!res.ok) return false;
-    const json = (await res.json()) as { uid?: string; username?: string };
-    return Boolean(json.uid && json.username);
-  } catch {
-    clearTimeout(timer);
-    return false;
-  }
-}
-
-async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { signal: controller.signal, cache: "no-store" });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function normalizeAssetType(rawType: unknown): "native" | "custom" {
-  return rawType === "custom" ? "custom" : "native";
-}
-
-function evaluateMemo(memo: string, isAr: boolean): string | null {
-  const trimmed = memo.trim();
-  if (!trimmed) return null;
-  const lower = trimmed.toLowerCase();
-
-  if (
-    /https?:\/\/|www\.|t\.me\/|bit\.ly\/|tinyurl\.com\/|\.(xyz|top|click|shop|tk|ml|ga|cf|gq|pw|icu|rest)\b/i.test(
-      lower
-    )
-  ) {
-    return isAr
-      ? "رابط أو نطاق خارجي/مختصر مشبوه داخل حقل Memo"
-      : "Suspicious external/shortened link or domain inside Memo";
-  }
-
-  if (
-    /(claim|bonus|airdrop|unlock|seed|passphrase|private\s*key|verify\s*wallet|kyc\s*reward|free\s*pi|migration\s*claim)/i.test(
-      lower
-    )
-  ) {
-    return isAr
-      ? "عبارة استدراج أو مطالبة شائعة في رسائل التصيد"
-      : "Phishing lure or reward/migration claim wording in Memo";
-  }
-
-  if (/(pi-network|minepi|pinet|piwallet)[a-z0-9-]*\.(com|net|org|io|app|site|online)/i.test(lower)) {
-    return isAr
-      ? "اسم نطاق داخل Memo يحاكي علامة Pi وقد يكون منتحلاً"
-      : "Spoofed Pi-lookalike domain referenced inside Memo";
-  }
-
-  return null;
-}
-
-export async function GET(req: Request) {
-  const isAuthorized = await verifyPiOfficialToken(req.headers.get("authorization"));
-  if (!isAuthorized) {
-    return NextResponse.json(
-      { error: "Authentication required: valid Pi Browser session is mandatory." },
-      { status: 401 }
+function inspectMemo(memo: string): {
+  suspicious: boolean;
+  risk: "high" | "medium" | "low";
+  reasonAr: string;
+  reasonEn: string;
+} {
+  const clean = memo.trim();
+  const hasLink =
+    /(https?:\/\/|www\.|[a-z0-9-]+\.(com|net|org|io|xyz|app|co|me|site|online|top|vip|link|claim|live|web|info))\b/i.test(
+      clean
     );
+  const isOfficial =
+    /\b(minepi\.com|pi\.app|pinet\.com|socialchain\.app)\b/i.test(clean);
+
+  if (hasLink && !isOfficial) {
+    return {
+      suspicious: true,
+      risk: "high",
+      reasonAr: "رسالة Memo تحتوي على رابط خارجي غير رسمي قد يُستخدم للتصيّد.",
+      reasonEn: "Memo contains an unverified external phishing link.",
+    };
   }
 
-  const { searchParams } = new URL(req.url);
-  const wallet = (searchParams.get("wallet") ?? "").trim();
-  const isAr = (searchParams.get("lang") ?? "ar") !== "en";
-
-  if (!wallet) {
-    return NextResponse.json({ alerts: [] as MemoAlertItem[] }, { status: 200 });
-  }
-
-  if (!isValidPiWalletAddress(wallet)) {
-    return NextResponse.json(
-      {
-        error: isAr
-          ? "صيغة عنوان محفظة Pi غير صالحة (يجب أن تبدأ بـ G أو M)."
-          : "Invalid Pi wallet address format (must start with G or M).",
-        alerts: [] as MemoAlertItem[],
-      },
-      { status: 400 }
-    );
-  }
-
-  const horizonBase = (
-    process.env.PI_HORIZON_URL || "https://api.mainnet.minepi.com"
-  ).replace(/\/+$/, "");
-
-  try {
-    const paymentsRes = await fetchWithTimeout(
-      `${horizonBase}/accounts/${encodeURIComponent(wallet)}/payments?limit=10&order=desc`
+  const hasBait =
+    /(passphrase|24\s*words?|seed\s*phrase|claim\s*(your\s*)?(pi|reward|bonus|airdrop)|kyc\s*(reward|bonus|verify)|عبارة\s*المرور|مكافأة)/i.test(
+      clean
     );
 
-    if (!paymentsRes.ok) {
-      return NextResponse.json({ alerts: [] as MemoAlertItem[] }, { status: 200 });
+  if (hasBait) {
+    return {
+      suspicious: true,
+      risk: "high",
+      reasonAr: "رسالة Memo تحتوي على عبارات استدراج أو انتحال مكافآت رسمية.",
+      reasonEn: "Memo contains deceptive reward/impersonation phrasing.",
+    };
+  }
+
+  return {
+    suspicious: false,
+    risk: "low",
+    reasonAr: "رسالة طبيعية بدون مؤشرات تصيّد.",
+    reasonEn: "Benign memo without phishing indicators.",
+  };
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const wallet = (searchParams.get("wallet") || "").trim();
+
+    if (!isValidWallet(wallet)) {
+      return NextResponse.json(
+        { error: "Invalid Pi wallet address." },
+        { status: 400 }
+      );
     }
 
-    const paymentsJson = (await paymentsRes.json()) as {
-      _embedded?: { records?: HorizonPaymentRecord[] };
-    };
-    const records = paymentsJson._embedded?.records ?? [];
-
-    const alerts: MemoAlertItem[] = await Promise.all(
-      records.map(async (rec): Promise<MemoAlertItem> => {
-        let memoText = "";
-
-        if (rec.transaction_hash) {
-          try {
-            const txRes = await fetchWithTimeout(
-              `${horizonBase}/transactions/${encodeURIComponent(rec.transaction_hash)}`
-            );
-            if (txRes.ok) {
-              const txJson = (await txRes.json()) as HorizonTransactionRecord;
-              if (txJson.memo_type && txJson.memo_type !== "none" && txJson.memo) {
-                memoText = txJson.memo;
-              }
-            }
-          } catch {
-            // تجاهل فشل جلب تفاصيل المعاملة الفرعية
-          }
-        }
-
-        const assetType = normalizeAssetType(rec.asset_type);
-        const amountLabel = rec.amount
-          ? `${rec.amount} ${assetType === "native" ? "Pi" : "Asset"}`
-          : "On-chain";
-
-        return {
-          txId: rec.id,
-          createdAt: rec.created_at,
-          fromAccount: rec.from || rec.source_account || wallet,
-          amount: amountLabel,
-          assetType,
-          memo: memoText,
-          suspiciousReason: evaluateMemo(memoText, isAr),
-        };
-      })
+    const txRes = await fetch(
+      `${HORIZON_MAINNET}/accounts/${encodeURIComponent(
+        wallet
+      )}/transactions?order=desc&limit=50`,
+      { cache: "no-store" }
     );
 
-    return NextResponse.json({ alerts }, { status: 200 });
+    const alerts: MemoAlertItem[] = [];
+    let inspectedTransactions = 0;
+
+    if (txRes.ok) {
+      const payload = await txRes.json();
+      const records: Array<Record<string, unknown>> =
+        payload?._embedded?.records || [];
+      inspectedTransactions = records.length;
+
+      for (const rec of records) {
+        const memoText = typeof rec.memo === "string" ? rec.memo.trim() : "";
+        if (!memoText) continue;
+
+        const check = inspectMemo(memoText);
+        if (check.suspicious) {
+          alerts.push({
+            id: String(rec.id || rec.hash || crypto.randomUUID()),
+            txHash: String(rec.hash || ""),
+            createdAt: String(rec.created_at || new Date().toISOString()),
+            from: String(rec.source_account || wallet),
+            to: wallet,
+            amount: "Pi",
+            memoText,
+            risk: check.risk,
+            reasonAr: check.reasonAr,
+            reasonEn: check.reasonEn,
+          });
+        }
+      }
+    }
+
+    const response: MemoGuardResponse = {
+      wallet,
+      inspectedTransactions,
+      suspiciousCount: alerts.length,
+      alerts,
+    };
+
+    return NextResponse.json(response);
   } catch {
-    return NextResponse.json({ alerts: [] as MemoAlertItem[] }, { status: 200 });
+    return NextResponse.json(
+      { error: "Failed to inspect wallet memos." },
+      { status: 500 }
+    );
   }
 }
