@@ -15,6 +15,9 @@ export interface TrustMeshRedisClient {
   hset: (key: string, field: string, value: unknown) => Promise<void>;
   hgetall: <T = Record<string, unknown>>(key: string) => Promise<T>;
   hdel: (key: string, field: string) => Promise<void>;
+  lpush: (key: string, ...values: unknown[]) => Promise<number>;
+  rpush: (key: string, ...values: unknown[]) => Promise<number>;
+  lrange: <T = unknown>(key: string, start: number, stop: number) => Promise<T[]>;
   zadd: (key: string, score: number, member: string) => Promise<void>;
   zrange: (key: string, start: number, stop: number) => Promise<string[]>;
   incr: (key: string) => Promise<number>;
@@ -84,6 +87,10 @@ function parseMaybeJson<T>(raw: unknown): T | null {
     }
   }
   return raw as T;
+}
+
+function serializeListItem(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
 }
 
 export async function redisGet<T = string>(key: string): Promise<T | null> {
@@ -187,6 +194,38 @@ export async function redisHDel(key: string, field: string): Promise<void> {
   await execRedisCommand(["HDEL", key, field]);
 }
 
+export async function redisLPush(
+  key: string,
+  ...values: unknown[]
+): Promise<number> {
+  if (values.length === 0) return 0;
+  const serialized = values.map(serializeListItem);
+  const result = await execRedisCommand(["LPUSH", key, ...serialized]);
+  return typeof result === "number" ? result : Number(result || 0);
+}
+
+export async function redisRPush(
+  key: string,
+  ...values: unknown[]
+): Promise<number> {
+  if (values.length === 0) return 0;
+  const serialized = values.map(serializeListItem);
+  const result = await execRedisCommand(["RPUSH", key, ...serialized]);
+  return typeof result === "number" ? result : Number(result || 0);
+}
+
+export async function redisLRange<T = unknown>(
+  key: string,
+  start: number,
+  stop: number
+): Promise<T[]> {
+  const result = await execRedisCommand(["LRANGE", key, String(start), String(stop)]);
+  if (!Array.isArray(result)) return [];
+  return result
+    .map((item) => parseMaybeJson<T>(item))
+    .filter((item): item is T => item !== null && item !== undefined);
+}
+
 export async function redisZAdd(
   key: string,
   score: number,
@@ -221,6 +260,9 @@ export function getRedisClient(): TrustMeshRedisClient {
     hset: redisHSet,
     hgetall: redisHGetAll,
     hdel: redisHDel,
+    lpush: redisLPush,
+    rpush: redisRPush,
+    lrange: redisLRange,
     zadd: redisZAdd,
     zrange: redisZRange,
     incr: redisIncr,
