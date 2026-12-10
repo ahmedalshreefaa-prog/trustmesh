@@ -1,3 +1,4 @@
+// Updated: 2026-12-10
 "use client";
 
 import React, { useState } from "react";
@@ -119,7 +120,7 @@ export function ThreatScanner() {
           </div>
 
           <ul style={{ marginTop: "10px", marginBottom: 0, paddingInlineStart: "20px", fontSize: "14px" }}>
-            {result.reasons.map((reason, idx) => (
+            {(result.reasons ?? []).map((reason, idx) => (
               <li key={idx}>{reason}</li>
             ))}
           </ul>
