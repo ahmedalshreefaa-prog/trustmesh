@@ -1,7 +1,7 @@
 // Updated: 2026-12-10
 export type LanguageCode = "ar" | "en" | string;
 
-export type RiskLevel = "low" | "medium" | "high" | "critical" | string;
+export type RiskLevel = "low" | "medium" | "high" | "critical" | "safe" | string;
 
 export type CredibilityTier =
   | "unverified"
@@ -135,7 +135,7 @@ export interface ThreatScanResult {
   normalizedTarget?: string;
   targetType?: "wallet" | "domain" | "memo" | "unknown" | string;
   riskLevel: RiskLevel;
-  riskScore: number;
+  riskScore?: number;
   status?: VerificationStatus;
   verdictAr?: string;
   verdictEn?: string;
@@ -144,7 +144,7 @@ export interface ThreatScanResult {
   findings?: MemoFinding[];
   memoFindings?: MemoFinding[];
   reportsCount?: number;
-  checkedAt: string;
+  checkedAt?: string;
   [key: string]: unknown;
 }
 
