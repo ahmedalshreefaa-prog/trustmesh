@@ -11,6 +11,14 @@ export type CredibilityTier =
   | "guardian"
   | string;
 
+export type VerificationStatus =
+  | "pending"
+  | "verified"
+  | "disputed"
+  | "rejected"
+  | "confirmed"
+  | string;
+
 export interface PiAuthenticatedUser {
   uid: string;
   username: string;
@@ -24,6 +32,32 @@ export interface ReporterProfileSummary {
   totalReports?: number;
   confirmedReports?: number;
   dailyRemaining?: number;
+  [key: string]: unknown;
+}
+
+export interface PublicReportItem {
+  id: string;
+  target: string;
+  category?: string;
+  riskLevel?: RiskLevel;
+  verificationStatus?: VerificationStatus;
+  description?: string;
+  evidence?: string;
+  reporterAlias?: string;
+  reporterHash?: string;
+  createdAt: string;
+  upvotes?: number;
+  disputes?: number;
+  [key: string]: unknown;
+}
+
+export interface RegistrySummaryItem {
+  target: string;
+  category?: string;
+  riskLevel?: RiskLevel;
+  verificationStatus?: VerificationStatus;
+  reportsCount?: number;
+  lastReportedAt?: string;
   [key: string]: unknown;
 }
 
