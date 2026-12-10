@@ -22,7 +22,7 @@ export async function POST(req: Request) {
     }
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6000);
 
     try {
       const piMeRes = await fetch("https://api.minepi.com/v2/me", {
