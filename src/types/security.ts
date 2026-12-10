@@ -97,6 +97,7 @@ export interface MemoFinding {
 
 export interface TheftEvidenceReport {
   id?: string;
+  reportId?: string;
   targetWallet?: string;
   targetDomain?: string;
   txHash?: string;
