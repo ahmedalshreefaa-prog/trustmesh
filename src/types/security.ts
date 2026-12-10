@@ -79,6 +79,19 @@ export interface MemoAlertItem {
   [key: string]: unknown;
 }
 
+export interface MemoFinding {
+  id?: string;
+  memo?: string;
+  memoText?: string;
+  pattern?: string;
+  severity?: RiskLevel;
+  risk?: "high" | "medium" | "low" | string;
+  reasonAr?: string;
+  reasonEn?: string;
+  description?: string;
+  [key: string]: unknown;
+}
+
 export interface TheftEvidenceReport {
   id?: string;
   targetWallet?: string;
@@ -101,6 +114,7 @@ export interface ScanRequestPayload {
   target?: string;
   wallet?: string;
   domain?: string;
+  memo?: string;
   [key: string]: unknown;
 }
 
@@ -113,6 +127,24 @@ export interface ScanResultPayload {
   reasonsAr?: string[];
   reasonsEn?: string[];
   checkedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface ThreatScanResult {
+  target: string;
+  normalizedTarget?: string;
+  targetType?: "wallet" | "domain" | "memo" | "unknown" | string;
+  riskLevel: RiskLevel;
+  riskScore: number;
+  status?: VerificationStatus;
+  verdictAr?: string;
+  verdictEn?: string;
+  reasonsAr?: string[];
+  reasonsEn?: string[];
+  findings?: MemoFinding[];
+  memoFindings?: MemoFinding[];
+  reportsCount?: number;
+  checkedAt: string;
   [key: string]: unknown;
 }
 
