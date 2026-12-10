@@ -501,17 +501,19 @@ export default function TrustMeshPage() {
 
         {/* Official Pi Browser Exclusive Authentication Gate */}
         <PiAuthGate
-          isAr={isAr}
           user={user}
-          onAuthenticated={(verifiedUser) => setUser(verifiedUser)}
-          onSignOut={() => {
-            setUser(null);
-            setScanResult(null);
-            setMemoAlerts([]);
+          onUserChange={(verifiedUser) => {
+            setUser(verifiedUser);
+            if (!verifiedUser) {
+              setScanResult(null);
+              setMemoAlerts([]);
+            }
           }}
-          onEnvironmentDetected={({ isExternalBrowser: ext }) =>
-            setIsExternalBrowser(ext)
+          onSdkEnvironmentChange={(isPiBrowser) =>
+            setIsExternalBrowser(!isPiBrowser)
           }
+          lang={lang}
+          theme={darkMode ? "dark" : "light"}
         />
 
         {/* Locked Notice when not yet signed in inside Pi Browser */}
@@ -534,8 +536,8 @@ export default function TrustMeshPage() {
             </div>
             <div style={{ fontSize: "13px", color: textSecondary, lineHeight: 1.6 }}>
               {isAr
-                ? "اضغط على زر «تسجيل الدخول الرسمي عبر Pi» بالأعلى للتحقق من هويتك وتفعيل الفحص الحي على شبكة Pi."
-                : "Tap «Official Pi Sign-In» above to verify your Pioneer identity and unlock live Pi Network checks."}
+                ? "اضغط على زر «تسجيل الدخول عبر Pi» بالأعلى للتحقق من هويتك وتفعيل الفحص الحي على شبكة Pi."
+                : "Tap «Sign in with Pi» above to verify your Pioneer identity and unlock live Pi Network checks."}
             </div>
           </div>
         )}
