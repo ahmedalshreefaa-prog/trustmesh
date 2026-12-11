@@ -1,7 +1,7 @@
-// Updated: 2026-12-10
-export type LanguageCode = "ar" | "en" | string;
+// Updated: 2026-12-11
+export type LanguageCode = "ar" | "en" | "es" | "vi" | string;
 
-export type RiskLevel = "low" | "medium" | "high" | "critical" | "safe" | string;
+export type RiskLevel = "low" | "medium" | "high" | "critical" | "safe" | "malicious" | "suspicious" | string;
 
 export type CredibilityTier =
   | "unverified"
@@ -9,11 +9,16 @@ export type CredibilityTier =
   | "trusted"
   | "verified"
   | "guardian"
+  | "verified_sentinel"
+  | "trusted_guardian"
+  | "low_credibility"
   | string;
 
 export type VerificationStatus =
   | "pending"
+  | "pending_review"
   | "verified"
+  | "community_verified"
   | "disputed"
   | "rejected"
   | "confirmed"
@@ -33,19 +38,29 @@ export interface ReporterProfileSummary {
   totalReports?: number;
   confirmedReports?: number;
   dailyRemaining?: number;
+  reportsToday?: number;
+  dailyLimit?: number;
   [key: string]: unknown;
 }
 
 export interface PublicReportItem {
   id: string;
+  reportId?: string;
   target: string;
+  suspectWalletOrUrl?: string;
   category?: string;
   riskLevel?: RiskLevel;
   verificationStatus?: VerificationStatus;
   description?: string;
+  summary?: string;
   evidence?: string;
+  evidenceImage?: string;
+  incidentDate?: string;
   reporterAlias?: string;
   reporterHash?: string;
+  reporterTier?: CredibilityTier;
+  reporterCredibilityScore?: number;
+  isOwnReport?: boolean;
   createdAt: string;
   upvotes?: number;
   disputes?: number;
@@ -61,6 +76,24 @@ export interface RegistrySummaryItem {
   reportersCount: number;
   verifiedReportersCount: number;
   lastReportedAt?: string;
+  [key: string]: unknown;
+}
+
+export interface EcosystemAppReputation {
+  id: string;
+  name: string;
+  domain: string;
+  category: "marketplace" | "defi" | "utility" | "social" | "gaming" | string;
+  trustScore: number;
+  averageRating: number;
+  totalReviews: number;
+  verifiedIncidents: number;
+  httpsVerified: boolean;
+  zeroPassphraseCompliant: boolean;
+  status: "trusted" | "caution" | "under_review" | string;
+  descriptionAr: string;
+  descriptionEn: string;
+  updatedAt: string;
   [key: string]: unknown;
 }
 
@@ -100,6 +133,7 @@ export interface TheftEvidenceReport {
   reportId?: string;
   targetWallet?: string;
   targetDomain?: string;
+  suspectWalletOrUrl?: string;
   txHash?: string;
   amountLost?: string | number;
   currency?: string;
@@ -155,6 +189,7 @@ export interface ThreatScanResult {
   memoFindings?: MemoFinding[];
   reportsCount?: number;
   checkedAt?: string;
+  chain?: Record<string, unknown>;
   [key: string]: unknown;
 }
 
