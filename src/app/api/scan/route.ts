@@ -178,20 +178,28 @@ function classifyMemoContent(
 
 export async function POST(req: NextRequest) {
   try {
-    // ==========================================
-    // 🛡️ TrustMesh Security Check: Pi Auth Token
-    // ==========================================
+    // 1. استخراج الداتا الأول عشان نستخدم isAr في رسائل الخطأ
+    const body = await req.json();
+    const rawTarget = typeof body?.target === "string" ? body.target.trim() : "";
+    const rawMemo = typeof body?.memo === "string" ? body.memo.trim() : "";
+    const isAr = Boolean(body?.isAr);
+
+    // 2. 🛡️ TrustMesh Security Check: Pi Auth Token
     const authHeader = req.headers.get("authorization");
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
       return NextResponse.json(
-        { error: "Unauthorized: Missing Pi Auth Token. / غير مصرح: يرجى تسجيل الدخول عبر Pi Browser." },
+        { 
+          error: isAr 
+            ? "غير مصرح: يرجى تسجيل الدخول عبر Pi Browser." 
+            : "Unauthorized: Missing Pi Auth Token." 
+        },
         { status: 401 }
       );
     }
 
     const token = authHeader.split(" ")[1];
     
-    // Verify the token with Pi API (Makes an external request to ensure the token is real and active)
+    // 3. Verify the token with Pi API
     const piMeRes = await fetch("https://api.minepi.com/v2/me", {
       headers: { Authorization: `Bearer ${token}` },
       cache: "no-store",
@@ -199,18 +207,17 @@ export async function POST(req: NextRequest) {
 
     if (!piMeRes.ok) {
       return NextResponse.json(
-        { error: "Unauthorized: Invalid Pi Auth Token. / غير مصرح: جلسة الدخول غير صالحة." },
+        { 
+          error: isAr 
+            ? "غير مصرح: جلسة الدخول غير صالحة." 
+            : "Unauthorized: Invalid Pi Auth Token." 
+        },
         { status: 401 }
       );
     }
     // ==========================================
     // End of Security Check
     // ==========================================
-
-    const body = await req.json();
-    const rawTarget = typeof body?.target === "string" ? body.target.trim() : "";
-    const rawMemo = typeof body?.memo === "string" ? body.memo.trim() : "";
-    const isAr = Boolean(body?.isAr);
 
     if (!rawTarget && !rawMemo) {
       return NextResponse.json(
