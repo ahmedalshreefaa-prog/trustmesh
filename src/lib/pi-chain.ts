@@ -1,3 +1,4 @@
+// Updated: 2026-12-11
 import type { MemoAlertItem } from "@/types/security";
 
 const PI_HORIZON_URL = (
@@ -168,7 +169,7 @@ export async function inspectWalletOnChain(
                 amount: "On-chain tx",
                 assetType: normalizeAssetType(tx.asset_type),
                 memo: memoStr,
-                suspiciousReason: detectSuspiciousMemo(memoStr, isAr),
+                suspiciousReason: detectSuspiciousMemo(memoStr, isAr) ?? undefined,
               };
             });
           }
