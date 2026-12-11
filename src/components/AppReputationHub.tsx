@@ -31,6 +31,14 @@ export function AppReputationHub({
 
   const isAr = lang === "ar";
 
+  // دالة مساعدة لجلب التوكن
+  const getAuthToken = () => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("pi_access_token");
+    }
+    return null;
+  };
+
   useEffect(() => {
     let active = true;
     const timer = setTimeout(() => {
@@ -39,7 +47,14 @@ export function AppReputationHub({
         ? `/api/apps?q=${encodeURIComponent(searchQuery.trim())}`
         : "/api/apps";
 
-      fetch(url, { cache: "no-store" })
+      const token = getAuthToken();
+
+      fetch(url, { 
+        cache: "no-store",
+        headers: {
+          ...(token ? { "Authorization": `Bearer ${token}` } : {})
+        }
+      })
         .then((res) => res.json())
         .then((data) => {
           if (!active) return;
@@ -77,9 +92,14 @@ export function AppReputationHub({
 
     setSubmitting(true);
     try {
+      const token = getAuthToken();
+
       const res = await fetch("/api/apps", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { 
+          "Content-Type": "application/json",
+          ...(token ? { "Authorization": `Bearer ${token}` } : {})
+        },
         body: JSON.stringify({
           action: "rate",
           appId: target.id,
