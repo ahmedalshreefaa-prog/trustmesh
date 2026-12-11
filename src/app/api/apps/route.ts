@@ -143,7 +143,6 @@ function computeTrustScore(params: {
     return { trustScore: 100, status: "trusted", revokedAudit: false };
   }
 
-  // Automatic Revocation Guardrail: Any on-chain verified scam incident revokes audit badge immediately
   if (params.verifiedIncidents > 0) {
     const penalized = Math.max(5, 50 - params.verifiedIncidents * 20);
     return {
@@ -162,49 +161,6 @@ function computeTrustScore(params: {
   return { trustScore: total, status, revokedAudit: false };
 }
 
-/**
- * Live DNS/HTTPS probe when a Pioneer searches for an app name not yet indexed.
- */
-async function probeCandidateApp(query: string): Promise<{
-  domain: string;
-  reachable: boolean;
-  httpsVerified: boolean;
-}> {
-  const cleaned = normalizeDomainOrTarget(query);
-  const slug = cleaned.replace(/[^a-z0-9-]/g, "");
-  const candidateDomain = cleaned.includes(".")
-    ? cleaned
-    : slug
-      ? `${slug}.pinet.com`
-      : "";
-
-  if (!candidateDomain) {
-    return { domain: "", reachable: false, httpsVerified: false };
-  }
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2800);
-    const res = await fetch(`https://${candidateDomain}`, {
-      method: "HEAD",
-      signal: controller.signal,
-      cache: "no-store",
-    });
-    clearTimeout(timer);
-    return {
-      domain: candidateDomain,
-      reachable: res.status < 500,
-      httpsVerified: true,
-    };
-  } catch {
-    return {
-      domain: candidateDomain,
-      reachable: false,
-      httpsVerified: candidateDomain.endsWith(".pinet.com"),
-    };
-  }
-}
-
 async function loadAppsWithRegistrySync(): Promise<EcosystemAppReputation[]> {
   let storedMap: Record<string, EcosystemAppReputation> = {};
   try {
@@ -221,7 +177,6 @@ async function loadAppsWithRegistrySync(): Promise<EcosystemAppReputation[]> {
     }
   }
 
-  // Cross-check against verified threat registry to auto-revoke compromised apps
   const registryMap =
     (await redisGetJson<Record<string, RegistrySummaryItem>>(REGISTRY_MAP_KEY)) || {};
 
@@ -274,34 +229,35 @@ export async function GET(req: NextRequest) {
       app.category.toLowerCase().includes(lower)
   );
 
+  // Only suggest indexing when user enters an actual valid domain (e.g. "zynmart.pinet.com" or "example.com")
   let liveProbeCandidate: EcosystemAppReputation | null = null;
-  if (matched.length === 0 && query.length >= 2) {
-    const probe = await probeCandidateApp(query);
-    if (probe.domain) {
-      const official = isOfficialPiEntity(probe.domain);
-      liveProbeCandidate = {
-        id: `app-${probe.domain.replace(/[^a-z0-9]/g, "-")}`,
-        name: query,
-        domain: probe.domain,
-        category: "ecosystem",
-        trustScore: official ? 100 : probe.reachable ? 82 : 70,
-        averageRating: 0,
-        totalReviews: 0,
-        verifiedIncidents: 0,
-        httpsVerified: probe.httpsVerified,
-        zeroPassphraseCompliant: true,
-        isOfficialCoreTeam: official,
-        isTechnicallyAudited: false,
-        status: official ? "trusted" : "caution",
-        descriptionAr: probe.reachable
-          ? `تطبيق مكتشف حياً عبر فحص النطاق (${probe.domain}) — متاح للتقييم أو الإبلاغ الفوري.`
-          : `نطاق مقترح للتطبيق (${probe.domain}) — يمكنك تقييمه أو الإبلاغ عنه لإدراجه في الرادار.`,
-        descriptionEn: probe.reachable
-          ? `Live-discovered Pi ecosystem app (${probe.domain}) — ready for Pioneer rating or reporting.`
-          : `Candidate Pi ecosystem domain (${probe.domain}) — rate or report to index it.`,
-        updatedAt: new Date().toISOString().slice(0, 10),
-      };
-    }
+  const cleanedDomain = normalizeDomainOrTarget(query);
+  const isValidDomainSyntax = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(cleanedDomain);
+
+  if (matched.length === 0 && isValidDomainSyntax) {
+    const official = isOfficialPiEntity(cleanedDomain);
+    liveProbeCandidate = {
+      id: `app-${cleanedDomain.replace(/[^a-z0-9]/g, "-")}`,
+      name: cleanedDomain,
+      domain: cleanedDomain,
+      category: "ecosystem",
+      trustScore: official ? 100 : 75,
+      averageRating: 0,
+      totalReviews: 0,
+      verifiedIncidents: 0,
+      httpsVerified: true,
+      zeroPassphraseCompliant: true,
+      isOfficialCoreTeam: official,
+      isTechnicallyAudited: false,
+      status: official ? "trusted" : "caution",
+      descriptionAr: official
+        ? "نطاق رسمي معتمد من Pi Core Team."
+        : "نطاق غير مدرج في الدليل بعد — يمكنك تقييمه أو تقديم بلاغ أمان عنه فوراً.",
+      descriptionEn: official
+        ? "Official verified Pi Core Team domain."
+        : "Unlisted domain — submit a Pioneer rating or security report below.",
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
   }
 
   return NextResponse.json({
@@ -329,23 +285,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (!rawDomain || !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(rawDomain)) {
+      return NextResponse.json(
+        { error: "Please provide a valid application domain (e.g. appname.pinet.com)." },
+        { status: 400 }
+      );
+    }
+
     await loadAppsWithRegistrySync();
 
-    const resolvedDomain = rawDomain.includes(".")
-      ? rawDomain
-      : `${rawDomain.replace(/[^a-z0-9-]/g, "")}.pinet.com`;
-    const resolvedId = appId || `app-${resolvedDomain.replace(/[^a-z0-9]/g, "-")}`;
-
+    const resolvedId = appId || `app-${rawDomain.replace(/[^a-z0-9]/g, "-")}`;
     let targetApp = await redisHGet<EcosystemAppReputation>(APPS_HASH_KEY, resolvedId);
 
     if (!targetApp) {
-      const official = isOfficialPiEntity(resolvedDomain);
+      const official = isOfficialPiEntity(rawDomain);
       targetApp = {
         id: resolvedId,
-        name: (rawName || resolvedDomain).slice(0, 60),
-        domain: resolvedDomain.slice(0, 90),
+        name: (rawName || rawDomain).slice(0, 60),
+        domain: rawDomain.slice(0, 90),
         category,
-        trustScore: official ? 100 : 80,
+        trustScore: official ? 100 : 75,
         averageRating: 0,
         totalReviews: 0,
         verifiedIncidents: 0,
@@ -354,13 +313,12 @@ export async function POST(req: NextRequest) {
         isOfficialCoreTeam: official,
         isTechnicallyAudited: false,
         status: "trusted",
-        descriptionAr: `تطبيق في منظومة Pi (${resolvedDomain}).`,
-        descriptionEn: `Pi ecosystem application (${resolvedDomain}).`,
+        descriptionAr: `تطبيق مسجل في منظومة Pi (${rawDomain}).`,
+        descriptionEn: `Registered Pi ecosystem application (${rawDomain}).`,
         updatedAt: new Date().toISOString().slice(0, 10),
       };
     }
 
-    // Paid Technical Audit Request (Strict Anti-Fraud Guardrails)
     if (action === "request_audit") {
       if (!paymentId) {
         return NextResponse.json(
@@ -373,7 +331,7 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             error:
-              "Audit Rejected: This application has unresolved on-chain scam incidents and cannot receive a Technical Audit badge.",
+              "Audit Rejected: This application has unresolved on-chain scam incidents.",
           },
           { status: 403 }
         );
@@ -401,7 +359,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ app: auditedApp, apps });
     }
 
-    // Standard Community Rating (1 vote per verified Pioneer)
     if (rating < 1 || rating > 5) {
       return NextResponse.json(
         { error: "Rating must be between 1 and 5." },
