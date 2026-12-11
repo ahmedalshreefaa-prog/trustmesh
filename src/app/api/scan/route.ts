@@ -178,6 +178,35 @@ function classifyMemoContent(
 
 export async function POST(req: NextRequest) {
   try {
+    // ==========================================
+    // 🛡️ TrustMesh Security Check: Pi Auth Token
+    // ==========================================
+    const authHeader = req.headers.get("authorization");
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return NextResponse.json(
+        { error: "Unauthorized: Missing Pi Auth Token. / غير مصرح: يرجى تسجيل الدخول عبر Pi Browser." },
+        { status: 401 }
+      );
+    }
+
+    const token = authHeader.split(" ")[1];
+    
+    // Verify the token with Pi API (Makes an external request to ensure the token is real and active)
+    const piMeRes = await fetch("https://api.minepi.com/v2/me", {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+
+    if (!piMeRes.ok) {
+      return NextResponse.json(
+        { error: "Unauthorized: Invalid Pi Auth Token. / غير مصرح: جلسة الدخول غير صالحة." },
+        { status: 401 }
+      );
+    }
+    // ==========================================
+    // End of Security Check
+    // ==========================================
+
     const body = await req.json();
     const rawTarget = typeof body?.target === "string" ? body.target.trim() : "";
     const rawMemo = typeof body?.memo === "string" ? body.memo.trim() : "";
