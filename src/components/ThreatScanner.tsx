@@ -30,10 +30,18 @@ export function ThreatScanner() {
 
     setLoading(true);
     try {
+      // جلب التوكن من التخزين المحلي (أو المكان اللي بتخزن فيه توكن Pi)
+      const token = localStorage.getItem("pi_access_token");
+
       const res = await fetch("/api/scan", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target: trimmed }),
+        headers: { 
+          "Content-Type": "application/json",
+          // نضيف التوكن هنا عشان السيرفر يقبل الطلب
+          ...(token ? { "Authorization": `Bearer ${token}` } : {})
+        },
+        // ضفنا isAr عشان السيرفر يرد بالعربي لو فيه مشكلة
+        body: JSON.stringify({ target: trimmed, isAr: true }),
       });
       const data = await res.json();
 
