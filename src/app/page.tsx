@@ -1,7 +1,9 @@
-// Updated: 2026-12-10
+// Updated: 2026-12-11
 "use client";
 import React, { useCallback, useEffect, useState } from "react";
 import { PiAuthGate } from "@/components/PiAuthGate";
+import { ConsentDisclaimerGate } from "@/components/ConsentDisclaimerGate";
+import { AppReputationHub } from "@/components/AppReputationHub";
 import type {
   CredibilityTier,
   PiAuthenticatedUser,
@@ -10,8 +12,10 @@ import type {
   ReporterProfileSummary,
   ThreatScanResult,
 } from "@/types/security";
-type LanguageCode = "ar" | "en";
-type MainTab = "scan" | "reports" | "trust" | "settings";
+
+type LanguageCode = "ar" | "en" | "es" | "vi";
+type MainTab = "scan" | "apps" | "reports" | "trust" | "settings";
+
 interface ReportsApiResponse {
   reports: PublicReportItem[];
   count: number;
@@ -19,15 +23,13 @@ interface ReportsApiResponse {
   myProfile: ReporterProfileSummary | null;
   storageMode: "persistent-upstash" | "memory-fallback";
 }
+
 interface CommunityStats {
   totalScans: number;
   flaggedTargets: number;
   activeGuardians: number;
 }
-/**
- * Compresses an uploaded image in-browser to a lightweight WebP/JPEG data URL (< 95KB)
- * so evidence screenshots load fast without bloating Redis.
- */
+
 async function compressImageFile(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -65,12 +67,15 @@ async function compressImageFile(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
 export default function TrustMeshPage() {
   const [lang, setLang] = useState<LanguageCode>("ar");
   const [darkMode, setDarkMode] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<MainTab>("scan");
   const [user, setUser] = useState<PiAuthenticatedUser | null>(null);
   const [isExternalBrowser, setIsExternalBrowser] = useState<boolean>(false);
+  const [showConsentModal, setShowConsentModal] = useState<boolean>(false);
+
   // Live stats & Registry
   const [stats, setStats] = useState<CommunityStats>({
     totalScans: 0,
@@ -85,6 +90,7 @@ export default function TrustMeshPage() {
     null
   );
   const [reportsLoading, setReportsLoading] = useState<boolean>(false);
+
   // Tab 1: Scanner state
   const [scanTarget, setScanTarget] = useState<string>("");
   const [scanMemo, setScanMemo] = useState<string>("");
@@ -93,6 +99,7 @@ export default function TrustMeshPage() {
   const [scanResult, setScanResult] = useState<ThreatScanResult | null>(null);
   const [showScoreGuide, setShowScoreGuide] = useState<boolean>(false);
   const [shareCopied, setShareCopied] = useState<boolean>(false);
+
   // Tab 2: Reports & New Report Drawer
   const [showNewReportForm, setShowNewReportForm] = useState<boolean>(false);
   const [reportFilter, setReportFilter] = useState<
@@ -116,6 +123,7 @@ export default function TrustMeshPage() {
   const [previewImageModal, setPreviewImageModal] = useState<string | null>(
     null
   );
+
   // Tab 3: Trust & Reputation Lookup + Dispute
   const [trustQuery, setTrustQuery] = useState<string>("");
   const [trustLoading, setTrustLoading] = useState<boolean>(false);
@@ -126,15 +134,21 @@ export default function TrustMeshPage() {
   const [disputeTarget, setDisputeTarget] = useState<string>("");
   const [disputeReason, setDisputeReason] = useState<string>("");
   const [disputeStatus, setDisputeStatus] = useState<string | null>(null);
+
   // Tab 4: Settings Legal Accordion
   const [openLegalDoc, setOpenLegalDoc] = useState<
     "privacy" | "terms" | "scoring" | null
   >("scoring");
+
   const isAr = lang === "ar";
+  const isEs = lang === "es";
+  const isVi = lang === "vi";
+
   useEffect(() => {
-    document.documentElement.lang = isAr ? "ar" : "en";
+    document.documentElement.lang = lang;
     document.documentElement.dir = isAr ? "rtl" : "ltr";
-  }, [isAr]);
+  }, [lang, isAr]);
+
   const loadData = useCallback(async () => {
     setReportsLoading(true);
     try {
@@ -166,26 +180,32 @@ export default function TrustMeshPage() {
       setReportsLoading(false);
     }
   }, [user]);
+
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
   const handlePasteTarget = async () => {
     try {
       const text = await navigator.clipboard.readText();
       if (text) setScanTarget(text.trim());
     } catch {
-      // Clipboard permission may be restricted in some WebViews
+      // Clipboard permission may be restricted
     }
   };
-  const handleRunScan = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanTarget = scanTarget.trim();
-    const cleanMemo = scanMemo.trim();
+
+  const executeScan = async (targetVal: string, memoVal: string) => {
+    const cleanTarget = targetVal.trim();
+    const cleanMemo = memoVal.trim();
     if (!cleanTarget && !cleanMemo) {
       setScanError(
         isAr
           ? "أدخل عنوان محفظة Pi أو رابط موقع أو نص Memo للفحص."
-          : "Enter a Pi wallet address, website URL, or Memo text to scan."
+          : isEs
+            ? "Ingrese una billetera Pi, URL o texto Memo para escanear."
+            : isVi
+              ? "Nhập địa chỉ ví Pi, liên kết hoặc Memo để kiểm tra."
+              : "Enter a Pi wallet address, website URL, or Memo text to scan."
       );
       return;
     }
@@ -223,6 +243,21 @@ export default function TrustMeshPage() {
       setScanLoading(false);
     }
   };
+
+  const handleRunScan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await executeScan(scanTarget, scanMemo);
+  };
+
+  const handleQuickDemoScan = async (
+    demoTarget: string,
+    demoMemo: string
+  ) => {
+    setScanTarget(demoTarget);
+    setScanMemo(demoMemo);
+    await executeScan(demoTarget, demoMemo);
+  };
+
   const handleShareAlert = async () => {
     if (!scanResult) return;
     const statusText =
@@ -253,6 +288,7 @@ export default function TrustMeshPage() {
       // User cancelled share
     }
   };
+
   const handleEvidenceFileChange = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -270,6 +306,7 @@ export default function TrustMeshPage() {
       });
     }
   };
+
   const handleSubmitReport = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user?.accessToken) {
@@ -347,6 +384,7 @@ export default function TrustMeshPage() {
       setReportSubmitting(false);
     }
   };
+
   const handleWithdrawOwnReport = async (reportId: string) => {
     if (!user?.accessToken) return;
     try {
@@ -364,6 +402,7 @@ export default function TrustMeshPage() {
       // Ignore
     }
   };
+
   const handleTrustSearch = async (e: React.FormEvent) => {
     e.preventDefault();
     const q = trustQuery.trim();
@@ -383,6 +422,7 @@ export default function TrustMeshPage() {
       setTrustLoading(false);
     }
   };
+
   const handleSubmitDispute = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!disputeTarget.trim() || !disputeReason.trim()) return;
@@ -410,15 +450,19 @@ export default function TrustMeshPage() {
       // Ignore
     }
   };
-  // Theme Palette
-  const bgPage = darkMode ? "#070b14" : "#f4f6fa";
-  const bgCard = darkMode ? "#0f172a" : "#ffffff";
-  const bgInput = darkMode ? "#172033" : "#f1f5f9";
+
+  // Modern Web3 Cyber-Fintech Theme Palette
+  const bgPage = darkMode
+    ? "radial-gradient(circle at 15% 0%, rgba(124, 58, 237, 0.16), transparent 42%), radial-gradient(circle at 85% 10%, rgba(245, 158, 11, 0.12), transparent 38%), #050811"
+    : "radial-gradient(circle at 15% 0%, rgba(124, 58, 237, 0.08), transparent 45%), #f1f5f9";
+  const bgCard = darkMode ? "rgba(15, 23, 42, 0.74)" : "rgba(255, 255, 255, 0.92)";
+  const bgInput = darkMode ? "rgba(23, 32, 51, 0.88)" : "#f8fafc";
   const textMain = darkMode ? "#f8fafc" : "#0f172a";
   const textSub = darkMode ? "#94a3b8" : "#475569";
   const borderCol = darkMode
-    ? "rgba(148, 163, 184, 0.16)"
+    ? "rgba(148, 163, 184, 0.18)"
     : "rgba(15, 23, 42, 0.09)";
+
   const getTierDisplay = (tier?: CredibilityTier) => {
     switch (tier) {
       case "verified_sentinel":
@@ -447,6 +491,7 @@ export default function TrustMeshPage() {
         };
     }
   };
+
   const filteredReports = reports.filter((r) => {
     if (reportFilter === "verified") {
       return (
@@ -459,10 +504,16 @@ export default function TrustMeshPage() {
     }
     return true;
   });
+
   const chainTxCount =
     scanResult && typeof scanResult.chain === "object" && scanResult.chain !== null
       ? Number((scanResult.chain as Record<string, unknown>).recentTxCount ?? 0)
       : null;
+
+  const numericSafetyScore = Number(scanResult?.safetyScore ?? 100);
+  const ringCircumference = 2 * Math.PI * 24;
+  const ringOffset =
+    ringCircumference - (Math.max(0, Math.min(100, numericSafetyScore)) / 100) * ringCircumference;
 
   return (
     <div
@@ -472,102 +523,145 @@ export default function TrustMeshPage() {
         color: textMain,
         fontFamily:
           "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-        paddingBottom: "88px", // Space for fixed bottom nav
+        paddingBottom: "94px",
       }}
     >
-      {/* Compact Mobile-First App Bar */}
+      {/* Mandatory First-Time Consent & Disclaimer Modal */}
+      <ConsentDisclaimerGate
+        lang={lang}
+        darkMode={darkMode}
+        forceOpen={showConsentModal}
+        onCloseForce={() => setShowConsentModal(false)}
+      />
+
+      {/* Premium Glass App Header */}
       <header
         style={{
           position: "sticky",
           top: 0,
           zIndex: 30,
           background: darkMode
-            ? "rgba(7, 11, 20, 0.92)"
-            : "rgba(255, 255, 255, 0.94)",
-          backdropFilter: "blur(12px)",
+            ? "rgba(5, 8, 17, 0.82)"
+            : "rgba(255, 255, 255, 0.88)",
+          backdropFilter: "blur(16px)",
           borderBottom: `1px solid ${borderCol}`,
-          padding: "10px 16px",
+          padding: "11px 16px",
         }}
       >
         <div
           style={{
-            maxWidth: "680px",
+            maxWidth: "720px",
             margin: "0 auto",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
+            gap: "8px",
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
             <div
               style={{
-                width: "34px",
-                height: "34px",
-                borderRadius: "10px",
-                background: "linear-gradient(135deg, #f59e0b, #7c3aed)",
+                width: "38px",
+                height: "38px",
+                borderRadius: "12px",
+                background: "linear-gradient(135deg, #f59e0b 0%, #7c3aed 100%)",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 fontWeight: 900,
                 color: "#fff",
-                fontSize: "14px",
-                boxShadow: "0 4px 12px rgba(124, 58, 237, 0.25)",
+                fontSize: "15px",
+                boxShadow: "0 6px 20px rgba(124, 58, 237, 0.38)",
               }}
             >
               TM
             </div>
             <div>
-              <div style={{ fontWeight: 800, fontSize: "15px", lineHeight: 1.2 }}>
-                TrustMesh
+              <div
+                style={{
+                  fontWeight: 900,
+                  fontSize: "16px",
+                  lineHeight: 1.15,
+                  letterSpacing: "-0.01em",
+                }}
+              >
+                TrustMesh{" "}
+                <span
+                  style={{
+                    fontSize: "10px",
+                    padding: "2px 6px",
+                    borderRadius: "6px",
+                    background: "rgba(124, 58, 237, 0.22)",
+                    color: "#c4b5fd",
+                    verticalAlign: "middle",
+                  }}
+                >
+                  PRO
+                </span>
               </div>
-              <div style={{ fontSize: "10.5px", color: textSub }}>
+              <div style={{ fontSize: "11px", color: textSub }}>
                 {isAr
-                  ? "درع أمان معاملات Pi"
-                  : "Pi Transaction Security Shield"}
+                  ? "درع أمان Web3 لمنظومة Pi"
+                  : isEs
+                    ? "Escudo Web3 del Ecosistema Pi"
+                    : isVi
+                      ? "Lá chắn Bảo mật Hệ sinh thái Pi"
+                      : "Pi Ecosystem Web3 Security Shield"}
               </div>
             </div>
           </div>
+
           <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <span
+            <select
+              aria-label="Language"
+              value={lang}
+              onChange={(e) => setLang(e.target.value as LanguageCode)}
               style={{
-                fontSize: "10.5px",
-                fontWeight: 700,
-                padding: "4px 8px",
-                borderRadius: "999px",
-                background: "rgba(16, 185, 129, 0.14)",
-                color: "#10b981",
-              }}
-            >
-              {isAr ? "بدون عبارة مرور" : "Zero-Passphrase"}
-            </span>
-            <button
-              type="button"
-              onClick={() => setActiveTab("settings")}
-              aria-label="Settings"
-              style={{
-                width: "32px",
-                height: "32px",
-                borderRadius: "9px",
+                padding: "5px 8px",
+                borderRadius: "10px",
                 border: `1px solid ${borderCol}`,
                 background: bgInput,
                 color: textMain,
-                fontSize: "14px",
+                fontSize: "11px",
+                fontWeight: 700,
                 cursor: "pointer",
               }}
             >
-              ⚙️
+              <option value="ar">AR 🇪🇬</option>
+              <option value="en">EN 🌐</option>
+              <option value="es">ES 🇪🇸</option>
+              <option value="vi">VI 🇻🇳</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setDarkMode((prev) => !prev)}
+              aria-label="Toggle Theme"
+              style={{
+                width: "32px",
+                height: "32px",
+                borderRadius: "10px",
+                border: `1px solid ${borderCol}`,
+                background: bgInput,
+                color: textMain,
+                fontSize: "13px",
+                cursor: "pointer",
+              }}
+            >
+              {darkMode ? "☀️" : "🌙"}
             </button>
           </div>
         </div>
       </header>
+
       {/* Main Content Container */}
       <main
         style={{
-          maxWidth: "680px",
+          maxWidth: "720px",
           margin: "0 auto",
-          padding: "14px 14px 20px",
+          padding: "16px 14px 24px",
           display: "grid",
-          gap: "14px",
+          gap: "15px",
         }}
       >
         {/* Account Connection Card */}
@@ -579,75 +673,88 @@ export default function TrustMeshPage() {
           lang={lang}
           theme={darkMode ? "dark" : "light"}
         />
-        {/* Live Community Impact Strip */}
+
+        {/* Glass KPI Impact Cards */}
         <div
           style={{
             display: "grid",
             gridTemplateColumns: "repeat(3, 1fr)",
-            gap: "8px",
+            gap: "10px",
           }}
         >
           <div
             style={{
               background: bgCard,
+              backdropFilter: "blur(14px)",
               border: `1px solid ${borderCol}`,
-              borderRadius: "12px",
-              padding: "10px",
+              borderRadius: "16px",
+              padding: "12px 10px",
               textAlign: "center",
+              boxShadow: "0 8px 24px -12px rgba(0,0,0,0.4)",
             }}
           >
-            <div style={{ fontWeight: 900, fontSize: "16px", color: "#f59e0b" }}>
+            <div style={{ fontWeight: 900, fontSize: "18px", color: "#f59e0b" }}>
               {stats.totalScans}
             </div>
-            <div style={{ fontSize: "10.5px", color: textSub }}>
-              {isAr ? "عملية فحص" : "Scans Run"}
+            <div style={{ fontSize: "11px", color: textSub, marginTop: "2px" }}>
+              {isAr ? "عملية فحص حية" : "Live Scans"}
             </div>
           </div>
+
           <div
             style={{
               background: bgCard,
+              backdropFilter: "blur(14px)",
               border: `1px solid ${borderCol}`,
-              borderRadius: "12px",
-              padding: "10px",
+              borderRadius: "16px",
+              padding: "12px 10px",
               textAlign: "center",
+              boxShadow: "0 8px 24px -12px rgba(0,0,0,0.4)",
             }}
           >
-            <div style={{ fontWeight: 900, fontSize: "16px", color: "#f87171" }}>
+            <div style={{ fontWeight: 900, fontSize: "18px", color: "#f87171" }}>
               {registrySummary.length}
             </div>
-            <div style={{ fontSize: "10.5px", color: textSub }}>
+            <div style={{ fontSize: "11px", color: textSub, marginTop: "2px" }}>
               {isAr ? "هدف مرصود" : "Flagged Targets"}
             </div>
           </div>
+
           <div
             style={{
               background: bgCard,
+              backdropFilter: "blur(14px)",
               border: `1px solid ${borderCol}`,
-              borderRadius: "12px",
-              padding: "10px",
+              borderRadius: "16px",
+              padding: "12px 10px",
               textAlign: "center",
+              boxShadow: "0 8px 24px -12px rgba(0,0,0,0.4)",
             }}
           >
-            <div style={{ fontWeight: 900, fontSize: "16px", color: "#34d399" }}>
+            <div style={{ fontWeight: 900, fontSize: "18px", color: "#34d399" }}>
               {stats.activeGuardians}
             </div>
-            <div style={{ fontSize: "10.5px", color: textSub }}>
-              {isAr ? "رائد مساهم" : "Active Guardians"}
+            <div style={{ fontSize: "11px", color: textSub, marginTop: "2px" }}>
+              {isAr ? "حارس مساهم" : "Active Guardians"}
             </div>
           </div>
         </div>
+
         {/* =========================================================
-            TAB 1: SMART SECURITY SCANNER
+            TAB 1: SMART SECURITY SCANNER (HERO EXPERIENCE)
            ========================================================= */}
         {activeTab === "scan" && (
           <section
             style={{
               background: bgCard,
-              border: `1px solid ${borderCol}`,
-              borderRadius: "16px",
-              padding: "16px",
+              backdropFilter: "blur(16px)",
+              border: "1px solid rgba(245, 158, 11, 0.25)",
+              borderRadius: "22px",
+              padding: "18px",
               display: "grid",
-              gap: "14px",
+              gap: "15px",
+              boxShadow:
+                "0 20px 45px -20px rgba(0, 0, 0, 0.55), 0 0 28px rgba(245, 158, 11, 0.08)",
             }}
           >
             <div
@@ -655,34 +762,55 @@ export default function TrustMeshPage() {
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "flex-start",
-                gap: "8px",
+                gap: "10px",
               }}
             >
               <div>
-                <h1 style={{ margin: 0, fontSize: "16px", fontWeight: 800 }}>
+                <div
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    fontSize: "10.5px",
+                    fontWeight: 800,
+                    padding: "3px 10px",
+                    borderRadius: "999px",
+                    background: "rgba(16, 185, 129, 0.14)",
+                    color: "#34d399",
+                    marginBottom: "6px",
+                  }}
+                >
+                  <span>●</span>
+                  <span>
+                    {isAr
+                      ? "متصل مباشرة بشبكة Pi Horizon & RPC"
+                      : "Live Pi Horizon & RPC Engine"}
+                  </span>
+                </div>
+                <h1 style={{ margin: 0, fontSize: "18px", fontWeight: 900 }}>
                   {isAr
                     ? "افحص المحفظة أو الرابط قبل التحويل"
                     : "Verify Wallet or Link Before Sending"}
                 </h1>
                 <p
                   style={{
-                    margin: "3px 0 0",
-                    fontSize: "12px",
+                    margin: "4px 0 0",
+                    fontSize: "12.5px",
                     color: textSub,
-                    lineHeight: 1.5,
+                    lineHeight: 1.55,
                   }}
                 >
                   {isAr
-                    ? "فحص مباشر لآخر 200 معاملة على البلوكشين + تحليل رسائل Memo + سجل البلاغات الموثقة."
-                    : "Inspects up to 200 live on-chain transactions, Memo semantics, and verified community reports."}
+                    ? "تحليل لحظي للمعاملات على السلسلة + كشف روابط التصيّد في الـ Memo + مطابقة سجل البلاغات الموثقة."
+                    : "Real-time on-chain inspection, Memo phishing detection, and verified threat registry matching."}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShowScoreGuide((prev) => !prev)}
                 style={{
-                  padding: "5px 9px",
-                  borderRadius: "8px",
+                  padding: "6px 10px",
+                  borderRadius: "10px",
                   border: `1px solid ${borderCol}`,
                   background: bgInput,
                   color: textSub,
@@ -692,17 +820,92 @@ export default function TrustMeshPage() {
                   whiteSpace: "nowrap",
                 }}
               >
-                {isAr ? "كيف يُحسب؟ ⓘ" : "How it works ⓘ"}
+                {isAr ? "كيف يُحسب؟ ⓘ" : "Scoring ⓘ"}
               </button>
             </div>
+
+            {/* One-Click Demo Scenarios for Instant Testing */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span style={{ fontSize: "11px", color: textSub, fontWeight: 700 }}>
+                {isAr ? "تجربة سريعة:" : "Quick Test:"}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  handleQuickDemoScan("https://pinet.com", "")
+                }
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                  border: "1px solid rgba(16, 185, 129, 0.35)",
+                  background: "rgba(16, 185, 129, 0.1)",
+                  color: "#34d399",
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {isAr ? "✅ نطاق موثوق" : "✅ Trusted Domain"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleQuickDemoScan(
+                    "https://pi-network-airdrop-claim.xyz",
+                    "Claim your 314 Pi bonus reward now!"
+                  )
+                }
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                  border: "1px solid rgba(239, 68, 68, 0.35)",
+                  background: "rgba(239, 68, 68, 0.1)",
+                  color: "#fca5a5",
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {isAr ? "⛔ رابط تصيّد" : "⛔ Phishing Link"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  handleQuickDemoScan(
+                    "",
+                    "Verify wallet at http://minepi-unlock.top to unlock balance"
+                  )
+                }
+                style={{
+                  padding: "4px 10px",
+                  borderRadius: "999px",
+                  border: "1px solid rgba(245, 158, 11, 0.35)",
+                  background: "rgba(245, 158, 11, 0.1)",
+                  color: "#fbbf24",
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                {isAr ? "⚠️ Memo مشبوه" : "⚠️ Phishing Memo"}
+              </button>
+            </div>
+
             {showScoreGuide && (
               <div
                 style={{
                   background: bgInput,
-                  borderRadius: "12px",
-                  padding: "12px",
+                  borderRadius: "14px",
+                  padding: "13px",
                   fontSize: "12px",
-                  lineHeight: 1.6,
+                  lineHeight: 1.65,
                   color: textSub,
                   border: `1px solid ${borderCol}`,
                 }}
@@ -732,17 +935,18 @@ export default function TrustMeshPage() {
                 </div>
               </div>
             )}
-            <form onSubmit={handleRunScan} style={{ display: "grid", gap: "10px" }}>
+
+            <form onSubmit={handleRunScan} style={{ display: "grid", gap: "11px" }}>
               <div>
                 <div
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    marginBottom: "5px",
+                    marginBottom: "6px",
                   }}
                 >
-                  <label style={{ fontSize: "12px", fontWeight: 700 }}>
+                  <label style={{ fontSize: "12.5px", fontWeight: 700 }}>
                     {isAr
                       ? "عنوان محفظة Pi (G... / M...) أو رابط موقع"
                       : "Pi Wallet Address (G... / M...) or Website URL"}
@@ -751,15 +955,17 @@ export default function TrustMeshPage() {
                     type="button"
                     onClick={handlePasteTarget}
                     style={{
-                      background: "transparent",
+                      background: "rgba(245, 158, 11, 0.14)",
                       border: "none",
+                      borderRadius: "7px",
+                      padding: "3px 8px",
                       color: "#f59e0b",
-                      fontSize: "11.5px",
-                      fontWeight: 700,
+                      fontSize: "11px",
+                      fontWeight: 800,
                       cursor: "pointer",
                     }}
                   >
-                    {isAr ? "لصق سريع" : "Paste"}
+                    {isAr ? "لصق سريع 📋" : "Paste 📋"}
                   </button>
                 </div>
                 <input
@@ -774,22 +980,23 @@ export default function TrustMeshPage() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    padding: "11px 12px",
-                    borderRadius: "11px",
+                    padding: "12px 14px",
+                    borderRadius: "13px",
                     border: `1px solid ${borderCol}`,
                     background: bgInput,
                     color: textMain,
-                    fontSize: "13px",
+                    fontSize: "13.5px",
                   }}
                 />
               </div>
+
               <div>
                 <label
                   style={{
                     display: "block",
-                    fontSize: "12px",
+                    fontSize: "12.5px",
                     fontWeight: 700,
-                    marginBottom: "5px",
+                    marginBottom: "6px",
                   }}
                 >
                   {isAr
@@ -808,28 +1015,30 @@ export default function TrustMeshPage() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    padding: "11px 12px",
-                    borderRadius: "11px",
+                    padding: "12px 14px",
+                    borderRadius: "13px",
                     border: `1px solid ${borderCol}`,
                     background: bgInput,
                     color: textMain,
-                    fontSize: "13px",
+                    fontSize: "13.5px",
                   }}
                 />
               </div>
+
               <button
                 type="submit"
                 disabled={scanLoading}
                 style={{
-                  padding: "12px",
-                  borderRadius: "12px",
+                  padding: "13px",
+                  borderRadius: "14px",
                   border: "none",
-                  background: "linear-gradient(135deg, #f59e0b, #d97706)",
-                  color: "#111827",
-                  fontWeight: 800,
-                  fontSize: "14px",
+                  background: "linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)",
+                  color: "#ffffff",
+                  fontWeight: 900,
+                  fontSize: "14.5px",
                   cursor: scanLoading ? "wait" : "pointer",
                   opacity: scanLoading ? 0.75 : 1,
+                  boxShadow: "0 10px 25px -8px rgba(245, 158, 11, 0.55)",
                 }}
               >
                 {scanLoading
@@ -837,16 +1046,18 @@ export default function TrustMeshPage() {
                     ? "جاري الفحص العميق..."
                     : "Running Deep Scan..."
                   : isAr
-                    ? "فحص الأمان الآن"
-                    : "Scan Security Now"}
+                    ? "🛡️ بدء الفحص الأمني الشامل"
+                    : "🛡️ Run Comprehensive Security Scan"}
               </button>
             </form>
+
             {scanError && (
               <div
                 style={{
-                  padding: "11px",
-                  borderRadius: "10px",
-                  background: "rgba(239, 68, 68, 0.14)",
+                  padding: "12px",
+                  borderRadius: "12px",
+                  background: "rgba(239, 68, 68, 0.16)",
+                  border: "1px solid rgba(239, 68, 68, 0.35)",
                   color: "#fca5a5",
                   fontSize: "12.5px",
                 }}
@@ -854,37 +1065,40 @@ export default function TrustMeshPage() {
                 {scanError}
               </div>
             )}
+
             {scanResult && (
               <div
                 style={{
-                  background: bgInput,
-                  borderRadius: "14px",
-                  padding: "14px",
+                  background: darkMode
+                    ? "rgba(9, 14, 28, 0.85)"
+                    : "rgba(248, 250, 252, 0.96)",
+                  borderRadius: "18px",
+                  padding: "16px",
                   border: `1px solid ${
                     scanResult.riskLevel === "malicious"
-                      ? "rgba(239,68,68,0.45)"
+                      ? "rgba(239,68,68,0.5)"
                       : scanResult.riskLevel === "suspicious"
-                        ? "rgba(245,158,11,0.45)"
-                        : "rgba(16,185,129,0.45)"
+                        ? "rgba(245,158,11,0.5)"
+                        : "rgba(16,185,129,0.5)"
                   }`,
                   display: "grid",
-                  gap: "12px",
+                  gap: "13px",
                 }}
               >
-                {/* Visual Safety Gauge Bar */}
+                {/* Animated SVG Safety Gauge + Verdict */}
                 <div
                   style={{
                     display: "flex",
                     alignItems: "center",
                     justifyContent: "space-between",
-                    gap: "10px",
+                    gap: "12px",
                   }}
                 >
                   <div>
                     <div
                       style={{
-                        fontWeight: 800,
-                        fontSize: "14px",
+                        fontWeight: 900,
+                        fontSize: "15px",
                         color:
                           scanResult.riskLevel === "malicious"
                             ? "#f87171"
@@ -905,79 +1119,92 @@ export default function TrustMeshPage() {
                             ? "✅ سجل نظيف وآمن مبدئياً"
                             : "✅ Clean & Safe"}
                     </div>
-                    <div style={{ fontSize: "11px", color: textSub }}>
-                      {isAr
-                        ? `مؤشر الأمان: ${scanResult.safetyScore}%`
-                        : `Safety Score: ${scanResult.safetyScore}%`}
+                    <div
+                      style={{
+                        fontSize: "11.5px",
+                        color: textSub,
+                        marginTop: "3px",
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      {scanResult.target}
                     </div>
                   </div>
+
+                  {/* Circular SVG Gauge */}
                   <div
                     style={{
-                      width: "52px",
-                      height: "52px",
-                      borderRadius: "50%",
-                      border: `4px solid ${
-                        scanResult.riskLevel === "malicious"
-                          ? "#ef4444"
-                          : scanResult.riskLevel === "suspicious"
-                            ? "#f59e0b"
-                            : "#10b981"
-                      }`,
+                      position: "relative",
+                      width: "60px",
+                      height: "60px",
+                      flexShrink: 0,
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      fontWeight: 900,
-                      fontSize: "13px",
                     }}
                   >
-                    {scanResult.safetyScore}%
+                    <svg width="60" height="60" style={{ transform: "rotate(-90deg)" }}>
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r="24"
+                        stroke={darkMode ? "#1e293b" : "#e2e8f0"}
+                        strokeWidth="5"
+                        fill="transparent"
+                      />
+                      <circle
+                        cx="30"
+                        cy="30"
+                        r="24"
+                        stroke={
+                          scanResult.riskLevel === "malicious"
+                            ? "#ef4444"
+                            : scanResult.riskLevel === "suspicious"
+                              ? "#f59e0b"
+                              : "#10b981"
+                        }
+                        strokeWidth="5"
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={ringOffset}
+                        strokeLinecap="round"
+                        fill="transparent"
+                      />
+                    </svg>
+                    <span
+                      style={{
+                        position: "absolute",
+                        fontWeight: 900,
+                        fontSize: "12.5px",
+                      }}
+                    >
+                      {numericSafetyScore}%
+                    </span>
                   </div>
                 </div>
-                {/* Progress Bar */}
-                <div
-                  style={{
-                    height: "7px",
-                    borderRadius: "999px",
-                    background: darkMode ? "#0f172a" : "#e2e8f0",
-                    overflow: "hidden",
-                  }}
-                >
-                  <div
-                    style={{
-                      width: `${scanResult.safetyScore}%`,
-                      height: "100%",
-                      background:
-                        scanResult.riskLevel === "malicious"
-                          ? "#ef4444"
-                          : scanResult.riskLevel === "suspicious"
-                            ? "#f59e0b"
-                            : "#10b981",
-                      transition: "width 0.4s ease",
-                    }}
-                  />
-                </div>
+
                 {/* Detailed Findings */}
                 <ul
                   style={{
                     margin: 0,
                     paddingInlineStart: "18px",
                     display: "grid",
-                    gap: "5px",
+                    gap: "6px",
                     fontSize: "12.5px",
-                    lineHeight: 1.6,
+                    lineHeight: 1.65,
                   }}
                 >
                   {(scanResult.reasons || []).map((r, i) => (
                     <li key={i}>{r}</li>
                   ))}
                 </ul>
-                {/* Share Warning Button */}
+
+                {/* Share Warning / Certificate Footer */}
                 <div
                   style={{
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
-                    paddingTop: "8px",
+                    paddingTop: "10px",
                     borderTop: `1px solid ${borderCol}`,
                     gap: "8px",
                   }}
@@ -988,47 +1215,56 @@ export default function TrustMeshPage() {
                         ? `تم فحص ${chainTxCount} معاملة على الشبكة`
                         : `Scanned ${chainTxCount} on-chain tx`
                       : isAr
-                        ? "تحليل فوري"
+                        ? "تحليل أمني فوري"
                         : "Instant check"}
                   </span>
                   <button
                     type="button"
                     onClick={handleShareAlert}
                     style={{
-                      padding: "6px 11px",
-                      borderRadius: "8px",
-                      border: `1px solid ${borderCol}`,
-                      background: bgCard,
-                      color: textMain,
+                      padding: "7px 12px",
+                      borderRadius: "10px",
+                      border: "1px solid rgba(245, 158, 11, 0.35)",
+                      background: "rgba(245, 158, 11, 0.12)",
+                      color: "#fbbf24",
                       fontSize: "11.5px",
-                      fontWeight: 700,
+                      fontWeight: 800,
                       cursor: "pointer",
                     }}
                   >
                     {shareCopied
                       ? isAr
-                        ? "✓ تم نسخ التحذير"
-                        : "✓ Alert Copied"
+                        ? "✓ تم نسخ الشهادة"
+                        : "✓ Copied"
                       : isAr
-                        ? "مشاركة النتيجة ↗"
-                        : "Share Result ↗"}
+                        ? "مشاركة بطاقة الفحص ↗"
+                        : "Share Trust Card ↗"}
                   </button>
                 </div>
               </div>
             )}
           </section>
         )}
+
         {/* =========================================================
-            TAB 2: VERIFIED REPORTS & EVIDENCE SUBMISSION
+            TAB 2: ECOSYSTEM APP REPUTATION RADAR (NEW)
+           ========================================================= */}
+        {activeTab === "apps" && (
+          <AppReputationHub user={user} lang={lang} darkMode={darkMode} />
+        )}
+
+        {/* =========================================================
+            TAB 3: VERIFIED REPORTS & EVIDENCE SUBMISSION
            ========================================================= */}
         {activeTab === "reports" && (
           <section style={{ display: "grid", gap: "12px" }}>
             <div
               style={{
                 background: bgCard,
+                backdropFilter: "blur(14px)",
                 border: `1px solid ${borderCol}`,
-                borderRadius: "16px",
-                padding: "14px",
+                borderRadius: "18px",
+                padding: "15px",
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
@@ -1036,7 +1272,7 @@ export default function TrustMeshPage() {
               }}
             >
               <div>
-                <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>
+                <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: 900 }}>
                   {isAr ? "سجل البلاغات المجتمعية" : "Community Threat Registry"}
                 </h2>
                 <div style={{ fontSize: "11.5px", color: textSub }}>
@@ -1049,8 +1285,8 @@ export default function TrustMeshPage() {
                 type="button"
                 onClick={() => setShowNewReportForm((prev) => !prev)}
                 style={{
-                  padding: "9px 12px",
-                  borderRadius: "10px",
+                  padding: "9px 13px",
+                  borderRadius: "11px",
                   border: "none",
                   background: "linear-gradient(135deg, #f59e0b, #d97706)",
                   color: "#111827",
@@ -1069,15 +1305,16 @@ export default function TrustMeshPage() {
                     : "+ New Report"}
               </button>
             </div>
-            {/* New Report Form */}
+
             {showNewReportForm && (
               <form
                 onSubmit={handleSubmitReport}
                 style={{
                   background: bgCard,
+                  backdropFilter: "blur(14px)",
                   border: `1px solid ${borderCol}`,
-                  borderRadius: "16px",
-                  padding: "15px",
+                  borderRadius: "18px",
+                  padding: "16px",
                   display: "grid",
                   gap: "11px",
                 }}
@@ -1107,8 +1344,8 @@ export default function TrustMeshPage() {
                     type="button"
                     onClick={() => setReportTargetType("wallet")}
                     style={{
-                      padding: "8px",
-                      borderRadius: "9px",
+                      padding: "9px",
+                      borderRadius: "10px",
                       border: `1px solid ${borderCol}`,
                       background:
                         reportTargetType === "wallet"
@@ -1126,8 +1363,8 @@ export default function TrustMeshPage() {
                     type="button"
                     onClick={() => setReportTargetType("url")}
                     style={{
-                      padding: "8px",
-                      borderRadius: "9px",
+                      padding: "9px",
+                      borderRadius: "10px",
                       border: `1px solid ${borderCol}`,
                       background:
                         reportTargetType === "url"
@@ -1158,8 +1395,8 @@ export default function TrustMeshPage() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    padding: "10px 12px",
-                    borderRadius: "10px",
+                    padding: "11px 12px",
+                    borderRadius: "11px",
                     border: `1px solid ${borderCol}`,
                     background: bgInput,
                     color: textMain,
@@ -1174,8 +1411,8 @@ export default function TrustMeshPage() {
                     style={{
                       width: "100%",
                       boxSizing: "border-box",
-                      padding: "10px",
-                      borderRadius: "10px",
+                      padding: "10px 12px",
+                      borderRadius: "11px",
                       border: `1px solid ${borderCol}`,
                       background: bgInput,
                       color: textMain,
@@ -1194,8 +1431,8 @@ export default function TrustMeshPage() {
                     style={{
                       width: "100%",
                       boxSizing: "border-box",
-                      padding: "10px",
-                      borderRadius: "10px",
+                      padding: "10px 12px",
+                      borderRadius: "11px",
                       border: `1px solid ${borderCol}`,
                       background: bgInput,
                       color: textMain,
@@ -1215,8 +1452,8 @@ export default function TrustMeshPage() {
                   style={{
                     width: "100%",
                     boxSizing: "border-box",
-                    padding: "10px 12px",
-                    borderRadius: "10px",
+                    padding: "11px 12px",
+                    borderRadius: "11px",
                     border: `1px solid ${borderCol}`,
                     background: bgInput,
                     color: textMain,
@@ -1224,12 +1461,11 @@ export default function TrustMeshPage() {
                     resize: "vertical",
                   }}
                 />
-                {/* Evidence Screenshot Attachment */}
                 <div
                   style={{
                     background: bgInput,
                     padding: "10px",
-                    borderRadius: "10px",
+                    borderRadius: "11px",
                     border: `1px dashed ${borderCol}`,
                     display: "flex",
                     alignItems: "center",
@@ -1281,7 +1517,7 @@ export default function TrustMeshPage() {
                   <div
                     style={{
                       padding: "10px",
-                      borderRadius: "9px",
+                      borderRadius: "10px",
                       fontSize: "12px",
                       background:
                         reportFeedback.type === "success"
@@ -1300,8 +1536,8 @@ export default function TrustMeshPage() {
                   type="submit"
                   disabled={reportSubmitting}
                   style={{
-                    padding: "11px",
-                    borderRadius: "11px",
+                    padding: "12px",
+                    borderRadius: "12px",
                     border: "none",
                     background: "linear-gradient(135deg, #f59e0b, #d97706)",
                     color: "#111827",
@@ -1320,7 +1556,7 @@ export default function TrustMeshPage() {
                 </button>
               </form>
             )}
-            {/* Filter Pills */}
+
             <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
               {(
                 [
@@ -1334,11 +1570,10 @@ export default function TrustMeshPage() {
                   type="button"
                   onClick={() => setReportFilter(f.id)}
                   style={{
-                    padding: "6px 12px",
+                    padding: "6px 13px",
                     borderRadius: "999px",
                     border: `1px solid ${borderCol}`,
-                    background:
-                      reportFilter === f.id ? "#f59e0b" : bgCard,
+                    background: reportFilter === f.id ? "#f59e0b" : bgCard,
                     color: reportFilter === f.id ? "#111827" : textSub,
                     fontWeight: 700,
                     fontSize: "11.5px",
@@ -1349,7 +1584,7 @@ export default function TrustMeshPage() {
                 </button>
               ))}
             </div>
-            {/* Reports List */}
+
             {reportsLoading ? (
               <div style={{ textAlign: "center", padding: "20px", color: textSub, fontSize: "13px" }}>
                 {isAr ? "جاري تحميل السجل..." : "Loading registry..."}
@@ -1359,7 +1594,7 @@ export default function TrustMeshPage() {
                 style={{
                   background: bgCard,
                   border: `1px solid ${borderCol}`,
-                  borderRadius: "14px",
+                  borderRadius: "16px",
                   padding: "20px",
                   textAlign: "center",
                   color: textSub,
@@ -1396,9 +1631,10 @@ export default function TrustMeshPage() {
                       key={repId}
                       style={{
                         background: bgCard,
+                        backdropFilter: "blur(14px)",
                         border: `1px solid ${borderCol}`,
-                        borderRadius: "14px",
-                        padding: "13px",
+                        borderRadius: "16px",
+                        padding: "14px",
                         display: "grid",
                         gap: "8px",
                       }}
@@ -1416,7 +1652,7 @@ export default function TrustMeshPage() {
                           style={{
                             fontSize: "11px",
                             fontWeight: 800,
-                            padding: "3px 8px",
+                            padding: "3px 9px",
                             borderRadius: "999px",
                             background:
                               rep.verificationStatus === "on_chain_verified"
@@ -1455,19 +1691,13 @@ export default function TrustMeshPage() {
                           wordBreak: "break-all",
                           color: "#fca5a5",
                           background: bgInput,
-                          padding: "7px 9px",
-                          borderRadius: "8px",
+                          padding: "8px 10px",
+                          borderRadius: "9px",
                         }}
                       >
                         {repTarget}
                       </div>
-                      <p
-                        style={{
-                          margin: 0,
-                          fontSize: "12.5px",
-                          lineHeight: 1.6,
-                        }}
-                      >
+                      <p style={{ margin: 0, fontSize: "12.5px", lineHeight: 1.6 }}>
                         {repSummaryText}
                       </p>
                       {repEvidenceImg && (
@@ -1534,23 +1764,25 @@ export default function TrustMeshPage() {
             )}
           </section>
         )}
+
         {/* =========================================================
-            TAB 3: CREDIBILITY & REPUTATION CENTER
+            TAB 4: CREDIBILITY & REPUTATION CENTER
            ========================================================= */}
         {activeTab === "trust" && (
           <section style={{ display: "grid", gap: "12px" }}>
             <div
               style={{
                 background: bgCard,
+                backdropFilter: "blur(14px)",
                 border: `1px solid ${borderCol}`,
-                borderRadius: "16px",
-                padding: "15px",
+                borderRadius: "18px",
+                padding: "16px",
                 display: "grid",
                 gap: "12px",
               }}
             >
               <div>
-                <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>
+                <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: 900 }}>
                   {isAr
                     ? "مركز المصداقية ومكافحة البلاغات الكاذبة"
                     : "Credibility & Anti-Abuse Center"}
@@ -1574,7 +1806,7 @@ export default function TrustMeshPage() {
                   style={{
                     flex: 1,
                     padding: "10px 12px",
-                    borderRadius: "10px",
+                    borderRadius: "11px",
                     border: `1px solid ${borderCol}`,
                     background: bgInput,
                     color: textMain,
@@ -1585,8 +1817,8 @@ export default function TrustMeshPage() {
                   type="submit"
                   disabled={trustLoading}
                   style={{
-                    padding: "10px 14px",
-                    borderRadius: "10px",
+                    padding: "10px 15px",
+                    borderRadius: "11px",
                     border: "none",
                     background: "#f59e0b",
                     color: "#111827",
@@ -1657,14 +1889,13 @@ export default function TrustMeshPage() {
                   )}
                 </div>
               )}
-              {/* How Credibility Tiers Work Explanation */}
               <div
                 style={{
                   background: bgInput,
                   borderRadius: "12px",
                   padding: "12px",
                   fontSize: "12px",
-                  lineHeight: 1.6,
+                  lineHeight: 1.65,
                   color: textSub,
                 }}
               >
@@ -1687,14 +1918,15 @@ export default function TrustMeshPage() {
                 </div>
               </div>
             </div>
-            {/* Dispute / Appeal Form */}
+
             <form
               onSubmit={handleSubmitDispute}
               style={{
                 background: bgCard,
+                backdropFilter: "blur(14px)",
                 border: `1px solid ${borderCol}`,
-                borderRadius: "16px",
-                padding: "15px",
+                borderRadius: "18px",
+                padding: "16px",
                 display: "grid",
                 gap: "10px",
               }}
@@ -1720,7 +1952,7 @@ export default function TrustMeshPage() {
                   width: "100%",
                   boxSizing: "border-box",
                   padding: "10px 12px",
-                  borderRadius: "10px",
+                  borderRadius: "11px",
                   border: `1px solid ${borderCol}`,
                   background: bgInput,
                   color: textMain,
@@ -1740,7 +1972,7 @@ export default function TrustMeshPage() {
                   width: "100%",
                   boxSizing: "border-box",
                   padding: "10px 12px",
-                  borderRadius: "10px",
+                  borderRadius: "11px",
                   border: `1px solid ${borderCol}`,
                   background: bgInput,
                   color: textMain,
@@ -1755,8 +1987,8 @@ export default function TrustMeshPage() {
               <button
                 type="submit"
                 style={{
-                  padding: "10px",
-                  borderRadius: "10px",
+                  padding: "11px",
+                  borderRadius: "11px",
                   border: `1px solid ${borderCol}`,
                   background: bgInput,
                   color: textMain,
@@ -1770,24 +2002,25 @@ export default function TrustMeshPage() {
             </form>
           </section>
         )}
+
         {/* =========================================================
-            TAB 4: SETTINGS, PRIVACY POLICY & TERMS (PI CORE COMPLIANCE)
+            TAB 5: SETTINGS, PRIVACY POLICY & TERMS
            ========================================================= */}
         {activeTab === "settings" && (
           <section style={{ display: "grid", gap: "12px" }}>
-            {/* App Preferences */}
             <div
               style={{
                 background: bgCard,
+                backdropFilter: "blur(14px)",
                 border: `1px solid ${borderCol}`,
-                borderRadius: "16px",
-                padding: "15px",
+                borderRadius: "18px",
+                padding: "16px",
                 display: "grid",
                 gap: "12px",
               }}
             >
-              <h2 style={{ margin: 0, fontSize: "15px", fontWeight: 800 }}>
-                {isAr ? "الإعدادات والتفضيلات" : "Settings & Preferences"}
+              <h2 style={{ margin: 0, fontSize: "15.5px", fontWeight: 900 }}>
+                {isAr ? "الإعدادات والحوكمة" : "Settings & Governance"}
               </h2>
               <div
                 style={{
@@ -1797,23 +2030,23 @@ export default function TrustMeshPage() {
                 }}
               >
                 <span style={{ fontSize: "13px", fontWeight: 600 }}>
-                  {isAr ? "لغة الواجهة" : "Interface Language"}
+                  {isAr ? "ميثاق الأمان وإخلاء المسؤولية" : "Safety Charter & Disclaimer"}
                 </span>
                 <button
                   type="button"
-                  onClick={() => setLang(isAr ? "en" : "ar")}
+                  onClick={() => setShowConsentModal(true)}
                   style={{
                     padding: "7px 14px",
-                    borderRadius: "9px",
-                    border: `1px solid ${borderCol}`,
-                    background: bgInput,
-                    color: textMain,
-                    fontWeight: 700,
+                    borderRadius: "10px",
+                    border: "1px solid rgba(245, 158, 11, 0.4)",
+                    background: "rgba(245, 158, 11, 0.14)",
+                    color: "#fbbf24",
+                    fontWeight: 800,
                     fontSize: "12px",
                     cursor: "pointer",
                   }}
                 >
-                  {isAr ? "Switch to English" : "التبديل إلى العربية"}
+                  {isAr ? "مراجعة الإقرار" : "View Charter"}
                 </button>
               </div>
               <div
@@ -1831,7 +2064,7 @@ export default function TrustMeshPage() {
                   onClick={() => setDarkMode((prev) => !prev)}
                   style={{
                     padding: "7px 14px",
-                    borderRadius: "9px",
+                    borderRadius: "10px",
                     border: `1px solid ${borderCol}`,
                     background: bgInput,
                     color: textMain,
@@ -1850,14 +2083,14 @@ export default function TrustMeshPage() {
                 </button>
               </div>
             </div>
-            {/* Pioneer Credibility Card */}
+
             {myProfile && (
               <div
                 style={{
                   background: bgCard,
                   border: `1px solid ${borderCol}`,
-                  borderRadius: "16px",
-                  padding: "15px",
+                  borderRadius: "18px",
+                  padding: "16px",
                   display: "grid",
                   gap: "6px",
                 }}
@@ -1872,13 +2105,13 @@ export default function TrustMeshPage() {
                 </div>
               </div>
             )}
-            {/* Legal & Pi Ecosystem Compliance Documents */}
+
             <div
               style={{
                 background: bgCard,
                 border: `1px solid ${borderCol}`,
-                borderRadius: "16px",
-                padding: "15px",
+                borderRadius: "18px",
+                padding: "16px",
                 display: "grid",
                 gap: "10px",
               }}
@@ -1888,11 +2121,10 @@ export default function TrustMeshPage() {
                   ? "الخصوصية، الشروط، ومعايير الأمان"
                   : "Privacy Policy, Terms & Safety Standards"}
               </div>
-              {/* Accordion 1: Privacy Policy */}
               <div
                 style={{
                   border: `1px solid ${borderCol}`,
-                  borderRadius: "11px",
+                  borderRadius: "12px",
                   overflow: "hidden",
                 }}
               >
@@ -1903,7 +2135,7 @@ export default function TrustMeshPage() {
                   }
                   style={{
                     width: "100%",
-                    padding: "11px 12px",
+                    padding: "12px",
                     background: bgInput,
                     border: "none",
                     color: textMain,
@@ -1932,11 +2164,11 @@ export default function TrustMeshPage() {
                   </div>
                 )}
               </div>
-              {/* Accordion 2: Terms & Disclaimer */}
+
               <div
                 style={{
                   border: `1px solid ${borderCol}`,
-                  borderRadius: "11px",
+                  borderRadius: "12px",
                   overflow: "hidden",
                 }}
               >
@@ -1947,7 +2179,7 @@ export default function TrustMeshPage() {
                   }
                   style={{
                     width: "100%",
-                    padding: "11px 12px",
+                    padding: "12px",
                     background: bgInput,
                     border: "none",
                     color: textMain,
@@ -1980,6 +2212,7 @@ export default function TrustMeshPage() {
           </section>
         )}
       </main>
+
       {/* Evidence Image Lightbox Modal */}
       {previewImageModal && (
         <div
@@ -1988,7 +2221,7 @@ export default function TrustMeshPage() {
             position: "fixed",
             inset: 0,
             zIndex: 50,
-            background: "rgba(0,0,0,0.82)",
+            background: "rgba(0,0,0,0.84)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
@@ -2001,13 +2234,14 @@ export default function TrustMeshPage() {
             style={{
               maxWidth: "100%",
               maxHeight: "85vh",
-              borderRadius: "12px",
+              borderRadius: "14px",
               border: "1px solid rgba(255,255,255,0.2)",
             }}
           />
         </div>
       )}
-      {/* Fixed Mobile Bottom Navigation Bar */}
+
+      {/* Glass Bottom Navigation Bar (5 Tabs) */}
       <nav
         style={{
           position: "fixed",
@@ -2016,25 +2250,26 @@ export default function TrustMeshPage() {
           right: 0,
           zIndex: 40,
           background: darkMode
-            ? "rgba(15, 23, 42, 0.96)"
-            : "rgba(255, 255, 255, 0.97)",
-          backdropFilter: "blur(12px)",
+            ? "rgba(9, 13, 26, 0.92)"
+            : "rgba(255, 255, 255, 0.95)",
+          backdropFilter: "blur(16px)",
           borderTop: `1px solid ${borderCol}`,
           padding: "8px 6px",
         }}
       >
         <div
           style={{
-            maxWidth: "680px",
+            maxWidth: "720px",
             margin: "0 auto",
             display: "grid",
-            gridTemplateColumns: "repeat(4, 1fr)",
+            gridTemplateColumns: "repeat(5, 1fr)",
             gap: "4px",
           }}
         >
           {(
             [
               { id: "scan", icon: "🛡️", ar: "الفحص", en: "Scan" },
+              { id: "apps", icon: "🌐", ar: "التطبيقات", en: "Apps" },
               { id: "reports", icon: "📋", ar: "البلاغات", en: "Reports" },
               { id: "trust", icon: "⚖️", ar: "المصداقية", en: "Trust" },
               { id: "settings", icon: "⚙️", ar: "الإعدادات", en: "Settings" },
@@ -2049,18 +2284,18 @@ export default function TrustMeshPage() {
                 style={{
                   border: "none",
                   background: active
-                    ? "rgba(245, 158, 11, 0.16)"
+                    ? "linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(124, 58, 237, 0.18))"
                     : "transparent",
-                  color: active ? "#f59e0b" : textSub,
-                  borderRadius: "10px",
-                  padding: "6px 4px",
+                  color: active ? "#fbbf24" : textSub,
+                  borderRadius: "12px",
+                  padding: "6px 3px",
                   display: "flex",
                   flexDirection: "column",
                   alignItems: "center",
                   gap: "2px",
                   cursor: "pointer",
                   fontWeight: active ? 800 : 600,
-                  fontSize: "11px",
+                  fontSize: "10.5px",
                 }}
               >
                 <span style={{ fontSize: "16px" }}>{tab.icon}</span>
