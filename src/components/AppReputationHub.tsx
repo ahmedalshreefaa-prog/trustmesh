@@ -22,6 +22,9 @@ export function AppReputationHub({
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [ratingTargetApp, setRatingTargetApp] = useState<EcosystemAppReputation | null>(null);
+  const [showRegisterModal, setShowRegisterModal] = useState<boolean>(false);
+  const [regAppName, setRegAppName] = useState<string>("");
+  const [regAppDomain, setRegAppDomain] = useState<string>("");
   const [ratingValue, setRatingValue] = useState<number>(5);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
@@ -55,11 +58,13 @@ export function AppReputationHub({
     };
   }, [searchQuery]);
 
-  async function handleSubmitRating(e: React.FormEvent) {
-    e.preventDefault();
-    if (!ratingTargetApp) return;
+  async function submitRatingPayload(target: {
+    id?: string;
+    name: string;
+    domain: string;
+    category?: string;
+  }) {
     setFeedback(null);
-
     if (!user?.uid) {
       setFeedback({
         type: "err",
@@ -77,10 +82,10 @@ export function AppReputationHub({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "rate",
-          appId: ratingTargetApp.id,
-          name: ratingTargetApp.name,
-          domain: ratingTargetApp.domain,
-          category: ratingTargetApp.category,
+          appId: target.id,
+          name: target.name,
+          domain: target.domain,
+          category: target.category || "ecosystem",
           rating: ratingValue,
           voterUid: user.uid,
         }),
@@ -104,6 +109,9 @@ export function AppReputationHub({
       }
       setLiveCandidate(null);
       setRatingTargetApp(null);
+      setShowRegisterModal(false);
+      setRegAppName("");
+      setRegAppDomain("");
       setFeedback({
         type: "ok",
         text: isAr
@@ -120,101 +128,28 @@ export function AppReputationHub({
     }
   }
 
-  async function handleRequestTechnicalAudit(app: EcosystemAppReputation) {
-    setFeedback(null);
-    if (!user?.uid) {
+  async function handleSubmitRating(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ratingTargetApp) return;
+    await submitRatingPayload(ratingTargetApp);
+  }
+
+  async function handleRegisterAndRate(e: React.FormEvent) {
+    e.preventDefault();
+    if (!regAppName.trim() || !regAppDomain.trim()) {
       setFeedback({
         type: "err",
         text: isAr
-          ? "يرجى ربط حساب Pi أولاً لطلب خدمة التدقيق التقني (5 Pi)."
-          : "Please connect your Pi account first to request Technical Audit (5 Pi).",
+          ? "يرجى إدخال اسم التطبيق والنطاق الصحيح (مثال: appname.pinet.com)."
+          : "Please enter both application name and valid domain (e.g. appname.pinet.com).",
       });
       return;
     }
-
-    const win = window as unknown as {
-      Pi?: {
-        createPayment: (
-          paymentData: { amount: number; memo: string; metadata: Record<string, unknown> },
-          callbacks: {
-            onReadyForServerApproval: (paymentId: string) => void;
-            onReadyForServerCompletion: (paymentId: string, txid: string) => void;
-            onCancel: () => void;
-            onError: (err: Error) => void;
-          }
-        ) => void;
-      };
-    };
-
-    if (!win.Pi || typeof win.Pi.createPayment !== "function") {
-      setFeedback({
-        type: "err",
-        text: isAr
-          ? "خدمة الدفع بـ Pi متاحة حصرياً عند فتح التطبيق داخل متصفح Pi الرسمي (Pi Browser)."
-          : "Pi SDK payments are available exclusively inside the official Pi Browser.",
-      });
-      return;
-    }
-
-    win.Pi.createPayment(
-      {
-        amount: 5,
-        memo: `TrustMesh Technical Security Audit: ${app.domain}`,
-        metadata: { appId: app.id, domain: app.domain, service: "technical_audit" },
-      },
-      {
-        onReadyForServerApproval: async (paymentId) => {
-          await fetch("/api/apps", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "request_audit",
-              appId: app.id,
-              name: app.name,
-              domain: app.domain,
-              voterUid: user.uid,
-              paymentId,
-            }),
-          });
-        },
-        onReadyForServerCompletion: async (paymentId) => {
-          const res = await fetch("/api/apps", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              action: "request_audit",
-              appId: app.id,
-              name: app.name,
-              domain: app.domain,
-              voterUid: user.uid,
-              paymentId,
-            }),
-          });
-          const data = await res.json();
-          if (res.ok && Array.isArray(data?.apps)) {
-            setApps(data.apps);
-            setFeedback({
-              type: "ok",
-              text: isAr
-                ? "✅ تم إتمام الدفع واجتياز الفحص التقني ومنح شارة التدقيق!"
-                : "✅ Payment completed and Technical Audit badge granted!",
-            });
-          } else {
-            setFeedback({
-              type: "err",
-              text: data?.error || "Audit verification failed.",
-            });
-          }
-        },
-        onCancel: () => {},
-        onError: () => {
-          setFeedback({
-            type: "err",
-            text: isAr ? "تعذر إتمام عملية الدفع." : "Payment failed.",
-          });
-        },
-      }
-    );
+    await submitRatingPayload({
+      name: regAppName.trim(),
+      domain: regAppDomain.trim(),
+      category: "ecosystem",
+    });
   }
 
   const cardBg = darkMode ? "rgba(15, 23, 42, 0.78)" : "#ffffff";
@@ -240,17 +175,52 @@ export function AppReputationHub({
           gap: "12px",
         }}
       >
-        <div>
-          <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 900 }}>
-            {isAr
-              ? "البحث الحي في تطبيقات منظومة Pi"
-              : "Live Pi Ecosystem App Search & Radar"}
-          </h2>
-          <p style={{ margin: "4px 0 0", fontSize: "12px", color: textSub }}>
-            {isAr
-              ? "اكتب اسم أي تطبيق في Pi Browser أو Testnet مباشرة بدون الحاجة للرابط — قيّمه أو بلّغ عنه فوراً."
-              : "Type any Pi Browser or Testnet app name directly without a link — rate or report instantly."}
-          </p>
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
+            gap: "10px",
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 900 }}>
+              {isAr
+                ? "دليل وسمعة تطبيقات منظومة Pi"
+                : "Pi Ecosystem App Reputation Directory"}
+            </h2>
+            <p style={{ margin: "4px 0 0", fontSize: "12px", color: textSub }}>
+              {isAr
+                ? "ابحث بالاسم أو النطاق، أو أضف رابط أي تطبيق جديد لتقييمه أو الإبلاغ عنه."
+                : "Search by app name or domain, or submit a new app link to rate or report."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setShowRegisterModal((prev) => !prev);
+              setRegAppName(searchQuery.trim());
+            }}
+            style={{
+              padding: "8px 12px",
+              borderRadius: "11px",
+              border: "none",
+              background: "linear-gradient(135deg, #7c3aed, #6d28d9)",
+              color: "#ffffff",
+              fontWeight: 800,
+              fontSize: "11.5px",
+              cursor: "pointer",
+            }}
+          >
+            {showRegisterModal
+              ? isAr
+                ? "إغلاق"
+                : "Close"
+              : isAr
+                ? "+ إضافة تطبيق للفحص"
+                : "+ Add App"}
+          </button>
         </div>
 
         <input
@@ -259,8 +229,8 @@ export function AppReputationHub({
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder={
             isAr
-              ? "اكتب اسم التطبيق هنا (مثال: Fireside, Map of Pi, Pi Chain Mall)..."
-              : "Type app name here (e.g. Fireside, Map of Pi, Pi Chain Mall)..."
+              ? "ابحث باسم التطبيق أو النطاق (مثال: Fireside, Map of Pi, pichainmall.com)..."
+              : "Search by app name or domain (e.g. Fireside, Map of Pi)..."
           }
           style={{
             width: "100%",
@@ -274,6 +244,104 @@ export function AppReputationHub({
           }}
         />
       </div>
+
+      {/* Register & Rate New App Form */}
+      {showRegisterModal && (
+        <form
+          onSubmit={handleRegisterAndRate}
+          style={{
+            background: cardBg,
+            backdropFilter: "blur(14px)",
+            border: "1px solid rgba(124, 58, 237, 0.45)",
+            borderRadius: "18px",
+            padding: "15px",
+            display: "grid",
+            gap: "10px",
+          }}
+        >
+          <div style={{ fontWeight: 800, fontSize: "14px" }}>
+            {isAr
+              ? "إدراج تطبيق جديد من Pi Browser للتقييم"
+              : "Index & Rate a Pi Browser Application"}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+            <input
+              type="text"
+              value={regAppName}
+              onChange={(e) => setRegAppName(e.target.value)}
+              placeholder={isAr ? "اسم التطبيق" : "Application Name"}
+              style={{
+                padding: "10px 12px",
+                borderRadius: "10px",
+                border: `1px solid ${borderCol}`,
+                background: inputBg,
+                color: "inherit",
+                fontSize: "12.5px",
+              }}
+            />
+            <input
+              type="text"
+              value={regAppDomain}
+              onChange={(e) => setRegAppDomain(e.target.value)}
+              placeholder={
+                isAr ? "نطاق التطبيق (app.pinet.com)" : "Domain (app.pinet.com)"
+              }
+              style={{
+                padding: "10px 12px",
+                borderRadius: "10px",
+                border: `1px solid ${borderCol}`,
+                background: inputBg,
+                color: "inherit",
+                fontSize: "12.5px",
+              }}
+            />
+          </div>
+          <div style={{ display: "flex", gap: "7px", flexWrap: "wrap" }}>
+            {[1, 2, 3, 4, 5].map((star) => (
+              <button
+                key={star}
+                type="button"
+                onClick={() => setRatingValue(star)}
+                style={{
+                  padding: "6px 12px",
+                  borderRadius: "9px",
+                  border: `1px solid ${ratingValue >= star ? "#f59e0b" : borderCol}`,
+                  background:
+                    ratingValue >= star ? "rgba(245, 158, 11, 0.22)" : inputBg,
+                  color: ratingValue >= star ? "#fbbf24" : textSub,
+                  fontWeight: 800,
+                  fontSize: "12.5px",
+                  cursor: "pointer",
+                }}
+              >
+                {star} ★
+              </button>
+            ))}
+          </div>
+          <button
+            type="submit"
+            disabled={submitting}
+            style={{
+              padding: "10px",
+              borderRadius: "11px",
+              border: "none",
+              background: "linear-gradient(135deg, #f59e0b, #d97706)",
+              color: "#0f172a",
+              fontWeight: 800,
+              fontSize: "13px",
+              cursor: "pointer",
+            }}
+          >
+            {submitting
+              ? isAr
+                ? "جاري التسجيل..."
+                : "Submitting..."
+              : isAr
+                ? "حفظ وتقييم التطبيق ★"
+                : "Save & Rate App ★"}
+          </button>
+        </form>
+      )}
 
       {/* Inline Rating Drawer */}
       {ratingTargetApp && (
@@ -381,7 +449,51 @@ export function AppReputationHub({
       {/* Discovered & Indexed Apps List */}
       {loading ? (
         <div style={{ textAlign: "center", padding: "20px", color: textSub }}>
-          {isAr ? "جاري البحث والفحص الحي..." : "Searching & probing live..."}
+          {isAr ? "جاري البحث..." : "Searching..."}
+        </div>
+      ) : displayList.length === 0 ? (
+        <div
+          style={{
+            background: cardBg,
+            border: `1px solid ${borderCol}`,
+            borderRadius: "18px",
+            padding: "18px",
+            textAlign: "center",
+            display: "grid",
+            gap: "10px",
+          }}
+        >
+          <div style={{ fontWeight: 800, fontSize: "14px" }}>
+            {isAr
+              ? `لم يتم العثور على تطبيق مسجل باسم "${searchQuery}"`
+              : `No indexed application found matching "${searchQuery}"`}
+          </div>
+          <div style={{ fontSize: "12px", color: textSub }}>
+            {isAr
+              ? "لضمان دقة البيانات وعدم وجود تطبيقات وهمية، يرجى إدخال رابط/نطاق التطبيق الحقيقي لإدراجه وتقييمه."
+              : "To prevent fake entries, please provide the application's actual domain to index and rate it."}
+          </div>
+          <div style={{ display: "flex", justifyContent: "center", gap: "8px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setRegAppName(searchQuery.trim());
+                setShowRegisterModal(true);
+              }}
+              style={{
+                padding: "8px 14px",
+                borderRadius: "10px",
+                border: "none",
+                background: "#f59e0b",
+                color: "#0f172a",
+                fontWeight: 800,
+                fontSize: "12px",
+                cursor: "pointer",
+              }}
+            >
+              {isAr ? "+ إدراج رابط التطبيق وتقييمه" : "+ Register App Domain"}
+            </button>
+          </div>
         </div>
       ) : (
         <div style={{ display: "grid", gap: "11px" }}>
@@ -499,7 +611,6 @@ export function AppReputationHub({
                   {isAr ? app.descriptionAr : app.descriptionEn}
                 </p>
 
-                {/* Action Bar: Rate, Report, or Paid Technical Audit */}
                 <div
                   style={{
                     display: "flex",
@@ -512,29 +623,9 @@ export function AppReputationHub({
                     fontSize: "11.5px",
                   }}
                 >
-                  <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-                    <span style={{ color: "#fbbf24", fontWeight: 800 }}>
-                      ★ {app.averageRating > 0 ? app.averageRating : "New"} ({app.totalReviews})
-                    </span>
-                    {!isOfficial && !isAudited && (
-                      <button
-                        type="button"
-                        onClick={() => handleRequestTechnicalAudit(app)}
-                        style={{
-                          padding: "4px 9px",
-                          borderRadius: "8px",
-                          border: "1px solid rgba(124, 58, 237, 0.45)",
-                          background: "rgba(124, 58, 237, 0.16)",
-                          color: "#c4b5fd",
-                          fontSize: "10.5px",
-                          fontWeight: 700,
-                          cursor: "pointer",
-                        }}
-                      >
-                        {isAr ? "طلب تدقيق تقني (5 Pi)" : "Technical Audit (5 Pi)"}
-                      </button>
-                    )}
-                  </div>
+                  <span style={{ color: "#fbbf24", fontWeight: 800 }}>
+                    ★ {app.averageRating > 0 ? app.averageRating : "New"} ({app.totalReviews})
+                  </span>
 
                   <div style={{ display: "flex", gap: "6px" }}>
                     <button
