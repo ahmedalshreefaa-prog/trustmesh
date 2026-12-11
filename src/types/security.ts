@@ -189,7 +189,7 @@ export interface ThreatScanResult {
   memoFindings?: MemoFinding[];
   reportsCount?: number;
   checkedAt?: string;
-  chain?: Record<string, unknown>;
+  chain?: Record<string, unknown> | null;
   [key: string]: unknown;
 }
 
