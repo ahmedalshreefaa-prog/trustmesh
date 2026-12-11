@@ -1,18 +1,25 @@
 // Updated: 2026-12-11
 
-export const OFFICIAL_PI_DOMAINS: readonly string[] = [
+// Exact official domains owned and operated exclusively by Pi Core Team
+export const OFFICIAL_EXACT_DOMAINS = new Set<string>([
   "minepi.com",
   "pi.app",
   "pinet.com",
   "socialchain.app",
-  "blockexplorer.minepi.com",
-  "developers.minepi.com",
   "kyc.pi",
   "wallet.pi",
   "brainstorm.pi",
   "fireside.pinet.com",
   "chat.pinet.com",
   "ecosystem.pinet.com",
+  "blockexplorer.minepi.com",
+  "developers.minepi.com",
+]);
+
+// Parent domains where ALL subdomains belong exclusively to Pi Core Team
+export const OFFICIAL_STRICT_ROOTS: readonly string[] = [
+  "minepi.com",
+  "socialchain.app",
 ];
 
 export const OFFICIAL_PI_WALLETS = new Set<string>([
@@ -38,8 +45,11 @@ export function isOfficialPiEntity(rawTarget: string): boolean {
   if (!normalized) return false;
   if (OFFICIAL_PI_WALLETS.has(normalized)) return true;
 
-  return OFFICIAL_PI_DOMAINS.some(
-    (official) =>
-      normalized === official || normalized.endsWith(`.${official}`)
+  if (OFFICIAL_EXACT_DOMAINS.has(normalized)) {
+    return true;
+  }
+
+  return OFFICIAL_STRICT_ROOTS.some(
+    (root) => normalized === root || normalized.endsWith(`.${root}`)
   );
 }
