@@ -48,6 +48,18 @@ export function PiAuthGate({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    // 1. استرجاع الجلسة السابقة (Auto-Login) لو المستخدم عمل Refresh
+    if (typeof window !== "undefined" && onUserChange) {
+      const storedToken = localStorage.getItem("pi_access_token");
+      const storedUid = localStorage.getItem("pi_user_uid");
+      const storedUsername = localStorage.getItem("pi_user_username");
+      
+      if (storedToken && storedUid && storedUsername) {
+        onUserChange({ uid: storedUid, username: storedUsername, accessToken: storedToken });
+      }
+    }
+
+    // 2. تحميل Pi SDK
     const notifyEnv = (detected: boolean) => {
       setInPiBrowser(detected);
       if (onSdkEnvironmentChange) {
@@ -109,7 +121,7 @@ export function PiAuthGate({
       notifyEnv(false);
     };
     document.head.appendChild(script);
-  }, [onSdkEnvironmentChange]);
+  }, [onSdkEnvironmentChange, onUserChange]);
 
   async function handlePiSignIn() {
     setErrorMsg(null);
@@ -136,6 +148,13 @@ export function PiAuthGate({
         throw new Error("Missing Pi authentication token or user ID.");
       }
 
+      // حفظ التوكن في المتصفح عشان الـ API والـ Components تقدر تستخدمه
+      if (typeof window !== "undefined") {
+        localStorage.setItem("pi_access_token", accessToken);
+        localStorage.setItem("pi_user_uid", uid);
+        localStorage.setItem("pi_user_username", username);
+      }
+
       if (onUserChange) {
         onUserChange({
           uid,
@@ -156,6 +175,14 @@ export function PiAuthGate({
 
   function handleSignOut() {
     setErrorMsg(null);
+    
+    // مسح التوكن من المتصفح عند تسجيل الخروج
+    if (typeof window !== "undefined") {
+      localStorage.removeItem("pi_access_token");
+      localStorage.removeItem("pi_user_uid");
+      localStorage.removeItem("pi_user_username");
+    }
+
     if (onUserChange) {
       onUserChange(null);
     }
