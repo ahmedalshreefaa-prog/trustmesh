@@ -15,26 +15,16 @@ export interface PiAuthGateProps {
 
 interface PiSdkInstance {
   init: (config: { version: string; sandbox?: boolean }) => void;
-  nativeFeaturesList?: () => Promise<string[]>;
-  authenticate?: (
+  authenticate: (
     scopes: string[],
     onIncompletePaymentFound: (payment: unknown) => void
   ) => Promise<{ accessToken: string; user: { uid: string; username: string } }>;
-  signIn: (options: {
-    clientId: string;
-    redirectUri: string;
-    scopes?: string[];
-    state?: string;
-  }) => void;
 }
 
 function getPiSdk(): PiSdkInstance | undefined {
   if (typeof window === "undefined") return undefined;
   return (window as unknown as { Pi?: PiSdkInstance }).Pi;
 }
-
-const PI_CLIENT_ID = "r2C2grPVuNW_4NDylIXBfaspQ13SGemYZ1-jc";
-const PI_REDIRECT_URI = "https://trustmesh-security.vercel.app/signin/callback";
 
 export function PiAuthGate({
   user = null,
@@ -45,157 +35,69 @@ export function PiAuthGate({
   theme = "dark",
 }: PiAuthGateProps) {
   const isAr = !String(lang).toLowerCase().startsWith("en");
+  const isDark = theme === "dark";
 
   const [inPiBrowser, setInPiBrowser] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && !user && onUserChange) {
-      const savedToken = localStorage.getItem("pi_access_token");
-      const savedUid = localStorage.getItem("pi_user_uid");
-      const savedUsername = localStorage.getItem("pi_user_username");
-      if (savedToken && savedUid && savedUsername) {
-        onUserChange({
-          uid: savedUid,
-          username: savedUsername,
-          accessToken: savedToken,
-        });
-      }
-    }
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+    const host = typeof window !== "undefined" ? window.location.hostname : "";
+    const detected = /PiBrowser/i.test(ua) || host.endsWith(".pinet.com");
+    setInPiBrowser(detected);
+    if (onSdkEnvironmentChange) onSdkEnvironmentChange(detected);
 
-    const detectAndInit = async (pi: PiSdkInstance) => {
+    const pi = getPiSdk();
+    if (pi) {
       try {
         pi.init({ version: "2.0", sandbox: false });
       } catch (e) {
         console.error("Pi.init error:", e);
       }
-
-      let detectedPiEnv = /PiBrowser/i.test(navigator.userAgent || "");
-      if (typeof pi.nativeFeaturesList === "function") {
-        try {
-          const features = await pi.nativeFeaturesList();
-          if (Array.isArray(features)) {
-            detectedPiEnv = true;
-          }
-        } catch {
-          // خارج Pi Browser
-        }
-      }
-
-      setInPiBrowser(detectedPiEnv);
-      if (onSdkEnvironmentChange) onSdkEnvironmentChange(detectedPiEnv);
-    };
-
-    const existingPi = getPiSdk();
-    if (existingPi) {
-      detectAndInit(existingPi);
-      return;
     }
-
-    const scriptId = "pi-sdk-script";
-    const existingScript = document.getElementById(scriptId) as HTMLScriptElement | null;
-
-    if (existingScript) {
-      existingScript.addEventListener("load", () => {
-        const pi = getPiSdk();
-        if (pi) detectAndInit(pi);
-      });
-      return;
-    }
-
-    const script = document.createElement("script");
-    script.id = scriptId;
-    script.src = "https://sdk.minepi.com/pi-sdk.js";
-    script.async = true;
-    script.onload = () => {
-      const pi = getPiSdk();
-      if (pi) detectAndInit(pi);
-    };
-    document.head.appendChild(script);
-  }, [onSdkEnvironmentChange, onUserChange, user]);
+  }, [onSdkEnvironmentChange]);
 
   async function handlePiSignIn() {
     setErrorMsg(null);
     const pi = getPiSdk();
 
-    if (!pi) {
+    if (!pi || typeof pi.authenticate !== "function") {
       setErrorMsg(
         isAr
-          ? "جاري تحميل Pi SDK، انتظر ثانية وحاول مرة أخرى."
-          : "Pi SDK is still loading, please wait a second and try again."
+          ? "يرجى فتح التطبيق عبر رابط PiNet داخل متصفح Pi (trustmesh4419.pinet.com)."
+          : "Please open this app via PiNet inside Pi Browser (trustmesh4419.pinet.com)."
       );
       return;
     }
 
     setLoading(true);
-
-    // 1) نفحص لحظياً هل نحن داخل Pi Browser عبر nativeFeaturesList
-    let insidePi = inPiBrowser;
-    if (!insidePi && typeof pi.nativeFeaturesList === "function") {
-      try {
-        const features = await pi.nativeFeaturesList();
-        if (Array.isArray(features)) {
-          insidePi = true;
-          setInPiBrowser(true);
-        }
-      } catch {
-        insidePi = false;
-      }
-    }
-
-    // 2) داخل Pi Browser: نستخدم Pi.authenticate مباشرة بدون Redirect
-    if (insidePi && typeof pi.authenticate === "function") {
-      try {
-        const authResult = await pi.authenticate(["username"], (incompletePayment) => {
-          console.warn("Incomplete payment found:", incompletePayment);
-        });
-
-        if (authResult?.accessToken && authResult?.user) {
-          localStorage.setItem("pi_access_token", authResult.accessToken);
-          localStorage.setItem("pi_user_uid", authResult.user.uid);
-          localStorage.setItem("pi_user_username", authResult.user.username);
-
-          if (onUserChange) {
-            onUserChange({
-              uid: authResult.user.uid,
-              username: authResult.user.username,
-              accessToken: authResult.accessToken,
-            });
-          }
-        }
-        setLoading(false);
-        return;
-      } catch (err: any) {
-        console.error("Pi.authenticate Error:", err);
-        const exactError =
-          typeof err === "string" ? err : err?.message || JSON.stringify(err) || "Unknown error";
-        setErrorMsg(isAr ? `فشل التحقق داخل Pi Browser: ${exactError}` : `Pi Browser Auth Error: ${exactError}`);
-        setLoading(false);
-        return;
-      }
-    }
-
-    // 3) خارج Pi Browser (Chrome/Safari): نستخدم OAuth Pi.signIn
     try {
-      localStorage.removeItem("pi_access_token");
-      localStorage.removeItem("pi_user_uid");
-      localStorage.removeItem("pi_user_username");
+      pi.init({ version: "2.0", sandbox: false });
 
-      const state = crypto.randomUUID();
-      sessionStorage.setItem("pi_oauth_state", state);
-
-      pi.signIn({
-        clientId: PI_CLIENT_ID,
-        redirectUri: PI_REDIRECT_URI,
-        scopes: ["username"],
-        state,
+      const authResult = await pi.authenticate(["username"], (incompletePayment) => {
+        console.warn("Incomplete payment found:", incompletePayment);
       });
+
+      if (authResult?.accessToken && authResult?.user) {
+        localStorage.setItem("pi_access_token", authResult.accessToken);
+        localStorage.setItem("pi_user_uid", authResult.user.uid);
+        localStorage.setItem("pi_user_username", authResult.user.username);
+
+        if (onUserChange) {
+          onUserChange({
+            uid: authResult.user.uid,
+            username: authResult.user.username,
+            accessToken: authResult.accessToken,
+          });
+        }
+      }
     } catch (err: any) {
-      console.error("Pi.signIn Error:", err);
+      console.error("Pi.authenticate Error:", err);
       const exactError =
-        typeof err === "string" ? err : err?.message || JSON.stringify(err) || "Unknown error";
-      setErrorMsg(isAr ? `فشل التحقق: ${exactError}` : `SignIn Error: ${exactError}`);
+        typeof err === "string" ? err : err?.message || "Authentication failed";
+      setErrorMsg(isAr ? `تعذر تسجيل الدخول: ${exactError}` : `Sign-in failed: ${exactError}`);
+    } finally {
       setLoading(false);
     }
   }
@@ -217,8 +119,8 @@ export function PiAuthGate({
       style={{
         display: "grid",
         gap: "12px",
-        borderColor: "var(--border-light)",
-        background: "var(--bg-surface)",
+        borderColor: isDark ? "var(--border-light)" : "#E2E8F0",
+        background: isDark ? "var(--bg-surface)" : "#FFFFFF",
       }}
     >
       <div
@@ -231,14 +133,14 @@ export function PiAuthGate({
         }}
       >
         <div>
-          <h3 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: 800, color: "var(--text-primary)" }}>
+          <h3 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: 800 }}>
             {user
               ? isAr
                 ? `مرحباً، @${user.username}`
                 : `Connected as @${user.username}`
               : isAr
-                ? "حساب Pi Network"
-                : "Pi Network Account"}
+                ? "حساب Pi Network (بدون عبارة مرور)"
+                : "Pi Network Account (Zero-Passphrase)"}
           </h3>
           <p style={{ margin: 0, fontSize: "12.5px", color: "var(--text-secondary)" }}>
             {user
@@ -254,8 +156,8 @@ export function PiAuthGate({
                       : "Ready to submit reports"
                   }`
               : isAr
-                ? "سجّل دخولك عبر Pi SDK لتقديم البلاغات وإدارة سجل موثوقيتك."
-                : "Sign in with Pi SDK to file reports and track credibility."}
+                ? "سجّل دخولك عبر Pi SDK لتقديم البلاغات وإدارة سجل موثوقيتك دون إدخال عبارة المرور أبداً."
+                : "Sign in with Pi SDK to file reports and track credibility without ever entering your passphrase."}
           </p>
         </div>
 
@@ -319,7 +221,6 @@ export function PiAuthGate({
       {errorMsg && (
         <div
           style={{
-            marginTop: "8px",
             padding: "10px 12px",
             borderRadius: "10px",
             background: "rgba(255, 61, 0, 0.1)",
