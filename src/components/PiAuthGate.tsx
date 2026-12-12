@@ -71,14 +71,10 @@ export function PiAuthGate({
         console.error("Pi.init error:", e);
       }
 
-      // الفحص الدقيق لبيئة Pi Browser الحقيقية عبر nativeFeaturesList
       let detectedPiEnv = /PiBrowser/i.test(navigator.userAgent || "");
       if (typeof pi.nativeFeaturesList === "function") {
         try {
-          const features = await Promise.race([
-            pi.nativeFeaturesList(),
-            new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
-          ]);
+          const features = await pi.nativeFeaturesList();
           if (Array.isArray(features)) {
             detectedPiEnv = true;
           }
@@ -133,9 +129,24 @@ export function PiAuthGate({
     }
 
     setLoading(true);
-    try {
-      // داخل Pi Browser: نستخدم Pi.authenticate مباشرة
-      if (inPiBrowser && typeof pi.authenticate === "function") {
+
+    // 1) نفحص لحظياً هل نحن داخل Pi Browser عبر nativeFeaturesList
+    let insidePi = inPiBrowser;
+    if (!insidePi && typeof pi.nativeFeaturesList === "function") {
+      try {
+        const features = await pi.nativeFeaturesList();
+        if (Array.isArray(features)) {
+          insidePi = true;
+          setInPiBrowser(true);
+        }
+      } catch {
+        insidePi = false;
+      }
+    }
+
+    // 2) داخل Pi Browser: نستخدم Pi.authenticate مباشرة بدون Redirect
+    if (insidePi && typeof pi.authenticate === "function") {
+      try {
         const authResult = await pi.authenticate(["username"], (incompletePayment) => {
           console.warn("Incomplete payment found:", incompletePayment);
         });
@@ -155,9 +166,18 @@ export function PiAuthGate({
         }
         setLoading(false);
         return;
+      } catch (err: any) {
+        console.error("Pi.authenticate Error:", err);
+        const exactError =
+          typeof err === "string" ? err : err?.message || JSON.stringify(err) || "Unknown error";
+        setErrorMsg(isAr ? `فشل التحقق داخل Pi Browser: ${exactError}` : `Pi Browser Auth Error: ${exactError}`);
+        setLoading(false);
+        return;
       }
+    }
 
-      // خارج Pi Browser: نستخدم OAuth Pi.signIn
+    // 3) خارج Pi Browser (Chrome/Safari): نستخدم OAuth Pi.signIn
+    try {
       localStorage.removeItem("pi_access_token");
       localStorage.removeItem("pi_user_uid");
       localStorage.removeItem("pi_user_username");
@@ -172,10 +192,10 @@ export function PiAuthGate({
         state,
       });
     } catch (err: any) {
-      console.error("Pi Auth Error:", err);
+      console.error("Pi.signIn Error:", err);
       const exactError =
         typeof err === "string" ? err : err?.message || JSON.stringify(err) || "Unknown error";
-      setErrorMsg(isAr ? `فشل التحقق: ${exactError}` : `Auth error: ${exactError}`);
+      setErrorMsg(isAr ? `فشل التحقق: ${exactError}` : `SignIn Error: ${exactError}`);
       setLoading(false);
     }
   }
