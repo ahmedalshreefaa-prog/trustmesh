@@ -39,7 +39,8 @@ const Icons = {
 };
 
 export default function TrustMeshPage() {
-  const [lang, setLang] = useState<LanguageCode>("ar");
+  // 👇 غيرنا اللغة الافتراضية هنا لـ English
+  const [lang, setLang] = useState<LanguageCode>("en");
   const [darkMode, setDarkMode] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<MainTab>("scan");
   const [user, setUser] = useState<PiAuthenticatedUser | null>(null);
@@ -78,7 +79,6 @@ export default function TrustMeshPage() {
 
   const isAr = lang === "ar";
 
-  // 👇 السر هنا: تثبيت الدالة دي عشان ميحصلش Infinite Loop يعطل الـ Auth
   const handleSdkEnvironmentChange = useCallback((inPi: boolean) => {
     setIsExternalBrowser(!inPi);
   }, []);
@@ -228,7 +228,6 @@ export default function TrustMeshPage() {
       {/* MAIN CONTENT */}
       <main style={{ maxWidth: "720px", margin: "0 auto", padding: "24px 16px", display: "grid", gap: "20px" }} className="animate-fade-in">
         
-        {/* 👇 هنا استخدمنا الدالة المثبتة */}
         <PiAuthGate 
           user={user} 
           onUserChange={setUser} 
