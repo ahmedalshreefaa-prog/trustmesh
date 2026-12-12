@@ -155,14 +155,17 @@ export function PiAuthGate({
       if (onUserChange) {
         onUserChange({ uid, username, accessToken });
       }
-    } catch (err) {
+    } catch (err: any) {
       // 👇 السطر ده هو اللي هيطبع الخطأ الحقيقي في الكونسول
       console.error("Pi Auth Error:", err);
       
+      // 👇 هنستخرج نص الخطأ الحقيقي عشان يظهر على الشاشة
+      const exactError = err?.message || String(err) || "Unknown error";
+      
       setErrorMsg(
         isAr
-          ? "تعذر إتمام تسجيل الدخول عبر Pi Network. تأكد من الموافقة على الصلاحيات داخل Pi Browser."
-          : "Unable to complete Pi Sign-In. Please approve permissions inside Pi Browser."
+          ? `خطأ: ${exactError}`
+          : `Error: ${exactError}`
       );
     } finally {
       setLoading(false);
