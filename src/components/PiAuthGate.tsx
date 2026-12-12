@@ -25,12 +25,21 @@ interface PiSdkInstance {
       username?: string;
     };
   }>;
+  signIn: (options: {
+    clientId: string;
+    redirectUri: string;
+    scopes?: string[];
+    state?: string;
+  }) => void;
 }
 
 function getPiSdk(): PiSdkInstance | undefined {
   if (typeof window === "undefined") return undefined;
   return (window as unknown as { Pi?: PiSdkInstance }).Pi;
 }
+
+const PI_CLIENT_ID = "r2C2grPVuNW_4NDylIXBfaspQ13SGemYZ1-jc";
+const PI_REDIRECT_URI = "https://trustmesh-security.vercel.app/signin/callback";
 
 export function PiAuthGate({
   user = null,
@@ -47,7 +56,7 @@ export function PiAuthGate({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    // 1. استرجاع الجلسة السابقة (Auto-Login) لو المستخدم عمل Refresh
+    // استرجاع الجلسة السابقة
     if (typeof window !== "undefined" && onUserChange) {
       const storedToken = localStorage.getItem("pi_access_token");
       const storedUid = localStorage.getItem("pi_user_uid");
@@ -58,7 +67,6 @@ export function PiAuthGate({
       }
     }
 
-    // 2. تحميل وتهيئة Pi SDK (مرة واحدة فقط)
     const notifyEnv = (detected: boolean) => {
       setInPiBrowser(detected);
       if (onSdkEnvironmentChange) onSdkEnvironmentChange(detected);
@@ -86,11 +94,7 @@ export function PiAuthGate({
       existingScript.addEventListener("load", () => {
         const pi = getPiSdk();
         if (pi) {
-          try {
-            pi.init({ version: "2.0", sandbox: false });
-          } catch (e) {
-            console.error("Pi.init error:", e);
-          }
+          try { pi.init({ version: "2.0", sandbox: false }); } catch (e) { console.error(e); }
           notifyEnv(true);
         }
       });
@@ -104,11 +108,7 @@ export function PiAuthGate({
     script.onload = () => {
       const pi = getPiSdk();
       if (pi) {
-        try {
-          pi.init({ version: "2.0", sandbox: false });
-        } catch (e) {
-          console.error("Pi.init error:", e);
-        }
+        try { pi.init({ version: "2.0", sandbox: false }); } catch (e) { console.error(e); }
         notifyEnv(true);
       }
     };
@@ -131,41 +131,56 @@ export function PiAuthGate({
 
     setLoading(true);
     try {
-      // تنظيف أي بيانات قديمة
+      // مسح البيانات القديمة
       if (typeof window !== "undefined") {
         localStorage.removeItem("pi_access_token");
         localStorage.removeItem("pi_user_uid");
         localStorage.removeItem("pi_user_username");
       }
 
-      // استدعاء Pi.authenticate (الطريقة الصحيحة داخل Pi Browser)
-      const auth = await pi.authenticate(["username"], () => {});
-      
-      const accessToken = String(auth?.accessToken || "");
-      const uid = String(auth?.user?.uid || "");
-      const username = String(auth?.user?.username || "pioneer");
+      const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
+      const isInsidePiBrowser = /PiBrowser/i.test(ua);
 
-      if (!accessToken || !uid) {
-        throw new Error("Missing Pi authentication token or user ID from SDK response.");
+      // 1) داخل Pi Browser: نستخدم Pi.authenticate
+      if (isInsidePiBrowser && typeof pi.authenticate === "function") {
+        const authResult = await pi.authenticate(["username"], (incompletePayment) => {
+          console.warn("Incomplete payment found:", incompletePayment);
+        });
+
+        if (authResult?.accessToken && authResult?.user) {
+          localStorage.setItem("pi_access_token", authResult.accessToken);
+          localStorage.setItem("pi_user_uid", authResult.user.uid || "");
+          localStorage.setItem("pi_user_username", authResult.user.username || "pioneer");
+
+          if (onUserChange) {
+            onUserChange({
+              uid: authResult.user.uid || "",
+              username: authResult.user.username || "pioneer",
+              accessToken: authResult.accessToken,
+            });
+          }
+        } else {
+          throw new Error("لم يتم استلام بيانات المستخدم من Pi.");
+        }
+        setLoading(false);
+        return;
       }
 
-      // حفظ التوكن الجديد
-      if (typeof window !== "undefined") {
-        localStorage.setItem("pi_access_token", accessToken);
-        localStorage.setItem("pi_user_uid", uid);
-        localStorage.setItem("pi_user_username", username);
-      }
+      // 2) خارج Pi Browser: نستخدم OAuth Pi.signIn
+      const state = crypto.randomUUID();
+      sessionStorage.setItem("pi_oauth_state", state);
 
-      if (onUserChange) {
-        onUserChange({ uid, username, accessToken });
-      }
+      pi.signIn({
+        clientId: PI_CLIENT_ID,
+        redirectUri: PI_REDIRECT_URI,
+        scopes: ["username"],
+        state,
+      });
+
     } catch (err: any) {
       console.error("Pi Auth Error:", err);
       const exactError = err?.message || String(err) || "Unknown error";
-      setErrorMsg(
-        isAr ? `خطأ: ${exactError}` : `Error: ${exactError}`
-      );
-    } finally {
+      setErrorMsg(isAr ? `خطأ: ${exactError}` : `Error: ${exactError}`);
       setLoading(false);
     }
   }
