@@ -37,7 +37,7 @@ export function PiAuthGate({
   onUserChange,
   onSdkEnvironmentChange,
   myProfile = null,
-  lang = "ar",
+  lang = "en", // 👈 غيرنا اللغة الافتراضية هنا
   theme = "dark",
 }: PiAuthGateProps) {
   const isAr = !String(lang).toLowerCase().startsWith("en");
@@ -47,7 +47,6 @@ export function PiAuthGate({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    // 1. استرجاع الجلسة السابقة (Auto-Login) لو المستخدم عمل Refresh
     if (typeof window !== "undefined" && onUserChange) {
       const storedToken = localStorage.getItem("pi_access_token");
       const storedUid = localStorage.getItem("pi_user_uid");
@@ -58,7 +57,6 @@ export function PiAuthGate({
       }
     }
 
-    // 2. تحميل Pi SDK (مرة واحدة بس)
     const notifyEnv = (detected: boolean) => {
       setInPiBrowser(detected);
       if (onSdkEnvironmentChange) {
@@ -69,10 +67,8 @@ export function PiAuthGate({
     const existingPi = getPiSdk();
     if (existingPi) {
       try {
-        existingPi.init({ version: "2.0" }); // شيلنا sandbox عشان نضمن الاستقرار
-      } catch {
-        // Ignore duplicate init warnings
-      }
+        existingPi.init({ version: "2.0" }); 
+      } catch {}
       notifyEnv(true);
       return;
     }
@@ -131,14 +127,12 @@ export function PiAuthGate({
 
     setLoading(true);
     try {
-      // مسح أي توكن قديم عشان نضمن إن المصادقة تبدأ من جديد
       if (typeof window !== "undefined") {
         localStorage.removeItem("pi_access_token");
         localStorage.removeItem("pi_user_uid");
         localStorage.removeItem("pi_user_username");
       }
 
-      // استدعاء المصادقة بدون إعادة تهيئة الـ SDK
       const auth = await pi.authenticate(["username"], () => {});
       const accessToken = String(auth?.accessToken || "");
       const uid = String(auth?.user?.uid || "");
@@ -148,7 +142,6 @@ export function PiAuthGate({
         throw new Error("Missing Pi authentication token or user ID.");
       }
 
-      // حفظ التوكن الجديد
       if (typeof window !== "undefined") {
         localStorage.setItem("pi_access_token", accessToken);
         localStorage.setItem("pi_user_uid", uid);
