@@ -37,7 +37,7 @@ export function PiAuthGate({
   onUserChange,
   onSdkEnvironmentChange,
   myProfile = null,
-  lang = "en", // 👈 غيرنا اللغة الافتراضية هنا
+  lang = "en",
   theme = "dark",
 }: PiAuthGateProps) {
   const isAr = !String(lang).toLowerCase().startsWith("en");
@@ -47,6 +47,7 @@ export function PiAuthGate({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    // 1. استرجاع الجلسة السابقة (Auto-Login) لو المستخدم عمل Refresh
     if (typeof window !== "undefined" && onUserChange) {
       const storedToken = localStorage.getItem("pi_access_token");
       const storedUid = localStorage.getItem("pi_user_uid");
@@ -57,6 +58,7 @@ export function PiAuthGate({
       }
     }
 
+    // 2. تحميل وتهيئة Pi SDK (مرة واحدة فقط عند تحميل الصفحة)
     const notifyEnv = (detected: boolean) => {
       setInPiBrowser(detected);
       if (onSdkEnvironmentChange) {
@@ -67,8 +69,11 @@ export function PiAuthGate({
     const existingPi = getPiSdk();
     if (existingPi) {
       try {
-        existingPi.init({ version: "2.0" }); 
-      } catch {}
+        // التهيئة الأولى والوحيدة - sandbox: false صراحةً لبيئة Mainnet
+        existingPi.init({ version: "2.0", sandbox: false });
+      } catch (e) {
+        console.error("Pi.init error:", e);
+      }
       notifyEnv(true);
       return;
     }
@@ -85,8 +90,10 @@ export function PiAuthGate({
         const pi = getPiSdk();
         if (pi) {
           try {
-            pi.init({ version: "2.0" });
-          } catch {}
+            pi.init({ version: "2.0", sandbox: false });
+          } catch (e) {
+            console.error("Pi.init error:", e);
+          }
           notifyEnv(true);
         }
       });
@@ -101,8 +108,11 @@ export function PiAuthGate({
       const pi = getPiSdk();
       if (pi) {
         try {
-          pi.init({ version: "2.0" });
-        } catch {}
+          // التهيئة عند اكتمال تحميل السكربت
+          pi.init({ version: "2.0", sandbox: false });
+        } catch (e) {
+          console.error("Pi.init error:", e);
+        }
         notifyEnv(true);
       }
     };
@@ -127,21 +137,35 @@ export function PiAuthGate({
 
     setLoading(true);
     try {
+      // تنظيف أي بيانات قديمة
       if (typeof window !== "undefined") {
         localStorage.removeItem("pi_access_token");
         localStorage.removeItem("pi_user_uid");
         localStorage.removeItem("pi_user_username");
       }
 
-      const auth = await pi.authenticate(["username"], () => {});
+      // استدعاء المصادقة مباشرةً بدون إعادة تهيئة الـ SDK
+      // مع تمرير onIncompletePaymentFound بشكل صحيح
+      const auth = await pi.authenticate(
+        ["username"],
+        (incompletePayment) => {
+          // هذه الدالة تُستدعى إذا وجدت دفعة غير مكتملة
+          console.warn("Incomplete payment found during authentication:", incompletePayment);
+          // يمكنك هنا إضافة منطق للتعامل مع الدفعة غير المكتملة، مثلاً:
+          // - توجيه المستخدم لإكمال الدفعة
+          // - أو تسجيلها للمراجعة
+        }
+      );
+
       const accessToken = String(auth?.accessToken || "");
       const uid = String(auth?.user?.uid || "");
       const username = String(auth?.user?.username || "pioneer");
 
       if (!accessToken || !uid) {
-        throw new Error("Missing Pi authentication token or user ID.");
+        throw new Error("Missing Pi authentication token or user ID from SDK response.");
       }
 
+      // حفظ التوكن الجديد
       if (typeof window !== "undefined") {
         localStorage.setItem("pi_access_token", accessToken);
         localStorage.setItem("pi_user_uid", uid);
