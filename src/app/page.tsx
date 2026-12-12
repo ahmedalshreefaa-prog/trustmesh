@@ -30,7 +30,6 @@ interface CommunityStats {
   activeGuardians: number;
 }
 
-// Minimalist Tech Icons
 const Icons = {
   Scan: () => <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>,
   Apps: () => <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>,
@@ -78,8 +77,11 @@ export default function TrustMeshPage() {
   const [disputeStatus, setDisputeStatus] = useState<string | null>(null);
 
   const isAr = lang === "ar";
-  const isEs = lang === "es";
-  const isVi = lang === "vi";
+
+  // 👇 السر هنا: تثبيت الدالة دي عشان ميحصلش Infinite Loop يعطل الـ Auth
+  const handleSdkEnvironmentChange = useCallback((inPi: boolean) => {
+    setIsExternalBrowser(!inPi);
+  }, []);
 
   useEffect(() => {
     document.documentElement.lang = lang;
@@ -226,7 +228,15 @@ export default function TrustMeshPage() {
       {/* MAIN CONTENT */}
       <main style={{ maxWidth: "720px", margin: "0 auto", padding: "24px 16px", display: "grid", gap: "20px" }} className="animate-fade-in">
         
-        <PiAuthGate user={user} onUserChange={setUser} onSdkEnvironmentChange={(inPi) => setIsExternalBrowser(!inPi)} myProfile={myProfile} lang={lang} theme={darkMode ? "dark" : "light"} />
+        {/* 👇 هنا استخدمنا الدالة المثبتة */}
+        <PiAuthGate 
+          user={user} 
+          onUserChange={setUser} 
+          onSdkEnvironmentChange={handleSdkEnvironmentChange} 
+          myProfile={myProfile} 
+          lang={lang} 
+          theme={darkMode ? "dark" : "light"} 
+        />
 
         {/* KPI BENTO GRID */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "12px" }}>
