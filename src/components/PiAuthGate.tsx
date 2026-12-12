@@ -15,16 +15,10 @@ export interface PiAuthGateProps {
 
 interface PiSdkInstance {
   init: (config: { version: string; sandbox?: boolean }) => void;
-  authenticate: (
+  authenticate?: (
     scopes: string[],
-    onIncompletePaymentFound?: (payment: unknown) => void
-  ) => Promise<{
-    accessToken?: string;
-    user?: {
-      uid?: string;
-      username?: string;
-    };
-  }>;
+    onIncompletePaymentFound: (payment: unknown) => void
+  ) => Promise<{ accessToken: string; user: { uid: string; username: string } }>;
   signIn: (options: {
     clientId: string;
     redirectUri: string;
@@ -50,42 +44,39 @@ export function PiAuthGate({
   theme = "dark",
 }: PiAuthGateProps) {
   const isAr = !String(lang).toLowerCase().startsWith("en");
-  
+
   const [inPiBrowser, setInPiBrowser] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    // استرجاع الجلسة السابقة
-    if (typeof window !== "undefined" && onUserChange) {
-      const storedToken = localStorage.getItem("pi_access_token");
-      const storedUid = localStorage.getItem("pi_user_uid");
-      const storedUsername = localStorage.getItem("pi_user_username");
-      
-      if (storedToken && storedUid && storedUsername) {
-        onUserChange({ uid: storedUid, username: storedUsername, accessToken: storedToken });
+    if (typeof window !== "undefined" && !user && onUserChange) {
+      const savedToken = localStorage.getItem("pi_access_token");
+      const savedUid = localStorage.getItem("pi_user_uid");
+      const savedUsername = localStorage.getItem("pi_user_username");
+      if (savedToken && savedUid && savedUsername) {
+        onUserChange({ uid: savedUid, username: savedUsername, accessToken: savedToken });
       }
-    }
-
-    const notifyEnv = (detected: boolean) => {
-      setInPiBrowser(detected);
-      if (onSdkEnvironmentChange) onSdkEnvironmentChange(detected);
-    };
-
-    const existingPi = getPiSdk();
-    if (existingPi) {
-      try {
-        existingPi.init({ version: "2.0", sandbox: false });
-      } catch (e) {
-        console.error("Pi.init error:", e);
-      }
-      notifyEnv(true);
-      return;
     }
 
     const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
     const uaLooksLikePi = /PiBrowser/i.test(ua);
-    notifyEnv(uaLooksLikePi);
+    setInPiBrowser(uaLooksLikePi);
+    if (onSdkEnvironmentChange) onSdkEnvironmentChange(uaLooksLikePi);
+
+    const initPiInstance = (pi: PiSdkInstance) => {
+      try {
+        pi.init({ version: "2.0", sandbox: false });
+      } catch (e) {
+        console.error("Pi.init error:", e);
+      }
+    };
+
+    const existingPi = getPiSdk();
+    if (existingPi) {
+      initPiInstance(existingPi);
+      return;
+    }
 
     const scriptId = "pi-sdk-script";
     const existingScript = document.getElementById(scriptId) as HTMLScriptElement | null;
@@ -93,10 +84,7 @@ export function PiAuthGate({
     if (existingScript) {
       existingScript.addEventListener("load", () => {
         const pi = getPiSdk();
-        if (pi) {
-          try { pi.init({ version: "2.0", sandbox: false }); } catch (e) { console.error(e); }
-          notifyEnv(true);
-        }
+        if (pi) initPiInstance(pi);
       });
       return;
     }
@@ -107,41 +95,26 @@ export function PiAuthGate({
     script.async = true;
     script.onload = () => {
       const pi = getPiSdk();
-      if (pi) {
-        try { pi.init({ version: "2.0", sandbox: false }); } catch (e) { console.error(e); }
-        notifyEnv(true);
-      }
+      if (pi) initPiInstance(pi);
     };
-    script.onerror = () => notifyEnv(false);
     document.head.appendChild(script);
-  }, [onSdkEnvironmentChange, onUserChange]);
+  }, [onSdkEnvironmentChange, onUserChange, user]);
 
   async function handlePiSignIn() {
     setErrorMsg(null);
     const pi = getPiSdk();
 
     if (!pi) {
-      setErrorMsg(
-        isAr
-          ? "يرجى فتح التطبيق داخل متصفح Pi (Pi Browser) لإتمام تسجيل الدخول."
-          : "Please open this app inside Pi Browser to sign in."
-      );
+      setErrorMsg(isAr ? "جاري تحميل Pi SDK، انتظر ثانية وحاول مرة أخرى." : "Pi SDK is loading, please wait.");
       return;
     }
 
     setLoading(true);
     try {
-      // مسح البيانات القديمة
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("pi_access_token");
-        localStorage.removeItem("pi_user_uid");
-        localStorage.removeItem("pi_user_username");
-      }
-
       const ua = typeof navigator !== "undefined" ? navigator.userAgent : "";
       const isInsidePiBrowser = /PiBrowser/i.test(ua);
 
-      // 1) داخل Pi Browser: نستخدم Pi.authenticate
+      // داخل Pi Browser: نستخدم Pi.authenticate
       if (isInsidePiBrowser && typeof pi.authenticate === "function") {
         const authResult = await pi.authenticate(["username"], (incompletePayment) => {
           console.warn("Incomplete payment found:", incompletePayment);
@@ -149,24 +122,22 @@ export function PiAuthGate({
 
         if (authResult?.accessToken && authResult?.user) {
           localStorage.setItem("pi_access_token", authResult.accessToken);
-          localStorage.setItem("pi_user_uid", authResult.user.uid || "");
-          localStorage.setItem("pi_user_username", authResult.user.username || "pioneer");
+          localStorage.setItem("pi_user_uid", authResult.user.uid);
+          localStorage.setItem("pi_user_username", authResult.user.username);
 
           if (onUserChange) {
-            onUserChange({
-              uid: authResult.user.uid || "",
-              username: authResult.user.username || "pioneer",
-              accessToken: authResult.accessToken,
-            });
+            onUserChange({ uid: authResult.user.uid, username: authResult.user.username, accessToken: authResult.accessToken });
           }
-        } else {
-          throw new Error("لم يتم استلام بيانات المستخدم من Pi.");
         }
         setLoading(false);
         return;
       }
 
-      // 2) خارج Pi Browser: نستخدم OAuth Pi.signIn
+      // خارج Pi Browser: نستخدم OAuth Pi.signIn
+      localStorage.removeItem("pi_access_token");
+      localStorage.removeItem("pi_user_uid");
+      localStorage.removeItem("pi_user_username");
+
       const state = crypto.randomUUID();
       sessionStorage.setItem("pi_oauth_state", state);
 
@@ -176,11 +147,10 @@ export function PiAuthGate({
         scopes: ["username"],
         state,
       });
-
     } catch (err: any) {
       console.error("Pi Auth Error:", err);
-      const exactError = err?.message || String(err) || "Unknown error";
-      setErrorMsg(isAr ? `خطأ: ${exactError}` : `Error: ${exactError}`);
+      const exactError = typeof err === "string" ? err : err?.message || JSON.stringify(err) || "Unknown error";
+      setErrorMsg(isAr ? `فشل التحقق: ${exactError}` : `Auth error: ${exactError}`);
       setLoading(false);
     }
   }
@@ -196,48 +166,17 @@ export function PiAuthGate({
   }
 
   return (
-    <div
-      dir={isAr ? "rtl" : "ltr"}
-      className="bento-card"
-      style={{
-        display: "grid",
-        gap: "12px",
-        borderColor: "var(--border-light)",
-        background: "var(--bg-surface)"
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: "12px",
-          flexWrap: "wrap",
-        }}
-      >
+    <div dir={isAr ? "rtl" : "ltr"} className="bento-card" style={{ display: "grid", gap: "12px", borderColor: "var(--border-light)", background: "var(--bg-surface)" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
         <div>
           <h3 style={{ margin: "0 0 4px", fontSize: "16px", fontWeight: 800, color: "var(--text-primary)" }}>
-            {user
-              ? isAr
-                ? `مرحباً، @${user.username}`
-                : `Connected as @${user.username}`
-              : isAr
-                ? "حساب Pi Network"
-                : "Pi Network Account"}
+            {user ? (isAr ? `مرحباً، @${user.username}` : `Connected as @${user.username}`) : (isAr ? "حساب Pi Network" : "Pi Network Account")}
           </h3>
           <p style={{ margin: 0, fontSize: "12.5px", color: "var(--text-secondary)" }}>
             {user
               ? isAr
-                ? `هوية موثقة عبر Pi SDK • ${
-                    myProfile
-                      ? `${myProfile.alias} (الموثوقية: ${myProfile.credibilityScore}/100)`
-                      : "جاهز لتقديم البلاغات"
-                  }`
-                : `Verified via Pi SDK • ${
-                    myProfile
-                      ? `${myProfile.alias} (Credibility: ${myProfile.credibilityScore}/100)`
-                      : "Ready to submit reports"
-                  }`
+                ? `هوية موثقة عبر Pi SDK • ${myProfile ? `${myProfile.alias} (الموثوقية: ${myProfile.credibilityScore}/100)` : "جاهز لتقديم البلاغات"}`
+                : `Verified via Pi SDK • ${myProfile ? `${myProfile.alias} (Credibility: ${myProfile.credibilityScore}/100)` : "Ready to submit reports"}`
               : isAr
                 ? "سجّل دخولك عبر Pi SDK لتقديم البلاغات وإدارة سجل موثوقيتك."
                 : "Sign in with Pi SDK to file reports and track credibility."}
@@ -245,71 +184,24 @@ export function PiAuthGate({
         </div>
 
         <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
-          <span
-            style={{
-              fontSize: "11px",
-              padding: "4px 10px",
-              borderRadius: "999px",
-              background: inPiBrowser ? "rgba(0, 230, 118, 0.15)" : "rgba(255, 179, 0, 0.15)",
-              border: `1px solid ${inPiBrowser ? "var(--color-safe)" : "var(--color-warning)"}`,
-              color: inPiBrowser ? "var(--color-safe)" : "var(--color-warning)",
-              fontWeight: 700,
-            }}
-          >
-            {inPiBrowser ? "Pi Browser" : (isAr ? "متصفح خارجي" : "External Browser")}
+          <span style={{ fontSize: "11px", padding: "4px 10px", borderRadius: "999px", background: inPiBrowser ? "rgba(0, 230, 118, 0.15)" : "rgba(255, 179, 0, 0.15)", border: `1px solid ${inPiBrowser ? "var(--color-safe)" : "var(--color-warning)"}`, color: inPiBrowser ? "var(--color-safe)" : "var(--color-warning)", fontWeight: 700 }}>
+            {inPiBrowser ? "Pi Browser" : isAr ? "متصفح خارجي" : "External Browser"}
           </span>
 
           {user ? (
-            <button
-              type="button"
-              onClick={handleSignOut}
-              style={{
-                padding: "8px 14px",
-                borderRadius: "10px",
-                border: "1px solid var(--color-danger)",
-                background: "rgba(255, 61, 0, 0.1)",
-                color: "var(--color-danger)",
-                fontWeight: 700,
-                fontSize: "12px",
-                cursor: "pointer",
-              }}
-            >
+            <button type="button" onClick={handleSignOut} style={{ padding: "8px 14px", borderRadius: "10px", border: "1px solid var(--color-danger)", background: "rgba(255, 61, 0, 0.1)", color: "var(--color-danger)", fontWeight: 700, fontSize: "12px", cursor: "pointer" }}>
               {isAr ? "تسجيل خروج" : "Sign Out"}
             </button>
           ) : (
-            <button
-              type="button"
-              onClick={handlePiSignIn}
-              disabled={loading}
-              className="btn-primary"
-              style={{
-                padding: "8px 16px",
-                borderRadius: "10px",
-                fontSize: "13px",
-                boxShadow: "none",
-              }}
-            >
-              {loading
-                ? isAr ? "جاري التحقق..." : "Signing in..."
-                : isAr ? "دخول عبر Pi" : "Sign in with Pi"}
+            <button type="button" onClick={handlePiSignIn} disabled={loading} className="btn-primary" style={{ padding: "8px 16px", borderRadius: "10px", fontSize: "13px", boxShadow: "none" }}>
+              {loading ? (isAr ? "جاري التحقق..." : "Signing in...") : (isAr ? "دخول عبر Pi" : "Sign in with Pi")}
             </button>
           )}
         </div>
       </div>
 
       {errorMsg && (
-        <div
-          style={{
-            marginTop: "8px",
-            padding: "10px 12px",
-            borderRadius: "10px",
-            background: "rgba(255, 61, 0, 0.1)",
-            border: "1px solid var(--color-danger)",
-            color: "var(--color-danger)",
-            fontSize: "12.5px",
-            fontWeight: 600,
-          }}
-        >
+        <div style={{ marginTop: "8px", padding: "10px 12px", borderRadius: "10px", background: "rgba(255, 61, 0, 0.1)", border: "1px solid var(--color-danger)", color: "var(--color-danger)", fontSize: "12.5px", fontWeight: 600 }}>
           {errorMsg}
         </div>
       )}
