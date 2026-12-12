@@ -41,7 +41,6 @@ const Icons = {
 
 export default function TrustMeshPage() {
   const [lang, setLang] = useState<LanguageCode>("ar");
-  const [theme, setTheme] = useState<"dark" | "light">("dark"); // Kept dark for SaaS look
   const [activeTab, setActiveTab] = useState<MainTab>("scan");
   const [user, setUser] = useState<PiAuthenticatedUser | null>(null);
   const [isExternalBrowser, setIsExternalBrowser] = useState<boolean>(false);
@@ -166,6 +165,16 @@ export default function TrustMeshPage() {
     if (reportFilter === "pending") return r.verificationStatus === "pending_review";
     return true;
   });
+
+  // Re-added the missing function to fix the Vercel build error
+  const getTierDisplay = (tier?: CredibilityTier) => {
+    switch (tier) {
+      case "verified_sentinel": return { title: isAr ? "حارس معتمد" : "Verified Sentinel", color: "var(--accent-primary)" };
+      case "trusted_guardian": return { title: isAr ? "مُبلِّغ موثوق" : "Trusted Guardian", color: "var(--color-safe)" };
+      case "low_credibility": return { title: isAr ? "مصداقية منخفضة" : "Low Credibility", color: "var(--color-danger)" };
+      default: return { title: isAr ? "رائد نشط" : "Active Pioneer", color: "var(--text-secondary)" };
+    }
+  };
 
   const numericSafetyScore = Number(scanResult?.safetyScore ?? 100);
   const ringCircumference = 2 * Math.PI * 26;
@@ -324,7 +333,7 @@ export default function TrustMeshPage() {
           </section>
         )}
 
-        {/* TAB: TRUST & SETTINGS (Simplified for UI) */}
+        {/* TAB: TRUST & SETTINGS */}
         {activeTab === "trust" && (
           <section className="bento-card" style={{ display: "grid", gap: "16px" }}>
             <h2 style={{ fontSize: "18px", fontWeight: 800 }}>{isAr ? "مركز المصداقية" : "Credibility Center"}</h2>
